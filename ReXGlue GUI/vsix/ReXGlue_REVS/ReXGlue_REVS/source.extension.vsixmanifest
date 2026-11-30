@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Id="ReXGlue_REVS.6929d3a7-afea-461d-9d7f-f05af921660d" Version="1.0" Language="en-US" Publisher="Company" />
+    <Identity Id="ReXGlue_REVS.6929d3a7-afea-461d-9d7f-f05af921660d" Version="1.1.0" Language="en-US" Publisher="Serenity" />
     <DisplayName>ReXGlue</DisplayName>
-    <Description>ReXGlue automation: on breakpoint read ctx.ctr.u32, inject into TOML [functions], run rexglue codegen, build and start debugging.</Description>
+    <Description>ReXGlue SDK tools in Visual Studio: create projects, run rexglue codegen, fix codegen errors in a loop, add functions from breakpoints, show hints for common SDK errors and check prerequisites.</Description>
   </Metadata>
   <Installation>
     <InstallationTarget Id="Microsoft.VisualStudio.Community" Version="[17.0, )">

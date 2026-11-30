@@ -21,6 +21,8 @@ Build in **Visual Studio** (the VSIX needs the VS SDK and EnvDTE from your insta
 3. In the panel: **Set TOML Path (Solution)** — use the `<name>_manifest.toml` that `rexglue init` writes (e.g. `MyGame_manifest.toml`; older projects used `*_config.toml`). After **Initialize New Project**, the extension picks that file automatically when possible.
 4. **Code generation** section: optional **`--force`**, **Exception handlers** (writes `generate_exception_handlers = true` into `[entrypoint]`; SDK 0.12 removed the CLI flag) and **log level** (`--log-level`) apply to **Run Code Generation**, **Fetch Once**, and **Auto Cycle**.
 5. Use **Fetch Once (codegen)** or **Auto Cycle** (see workflow below). Output appears in the tool window **Output** area.
+6. **Fix Loop: Codegen Until Clean** runs codegen, adds each branch or call target that codegen found in no function to `[entrypoint.functions]`, and runs again until codegen is clean or there is nothing more to add. Errors it can't fix that way are listed for you.
+7. **Check Prerequisites** checks Visual Studio, Clang 20+, CMake 3.25+, Ninja, git, rexglue and whether CMake can find the SDK install, and prints a fix for each problem. When codegen prints a known SDK error, a `[hint]` line under it says what to do.
 
 ---
 
@@ -125,7 +127,7 @@ All codegen and build output appears in the **ReXGlue** pane (**View → Output*
 
 ## Requirements
 
-- **Visual Studio 2022** (or version matching the VSIX).
-- **rexglue** on `PATH` so the extension can run `rexglue codegen "<toml path>"`.
+- **Visual Studio 2022 or 2026** with the C++ and Clang components.
+- **rexglue**: the extension finds it through the SDK install (its CMake registration) or on `PATH`.
 - ReXGlue SDK **0.12** or newer, and a manifest from `rexglue init` (the functions table is created on first inject).
 - Your game/runtime must expose **`ctx`** (and `ctx.ctr.u32`) at the breakpoint so the debugger can evaluate it; add it if the game doesn’t have it by default.
