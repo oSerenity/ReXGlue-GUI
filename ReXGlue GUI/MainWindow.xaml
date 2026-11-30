@@ -323,7 +323,7 @@
                                 <TextBlock Text="Initialize New Project"
                                            Foreground="#4A9EFF" FontSize="15"
                                            FontFamily="Segoe UI Semibold" Margin="0,0,0,6"/>
-                                <TextBlock Text="Creates a new ReXGlue application project using  rexglue init."
+                                <TextBlock Text="Creates a new ReXGlue project from a game XEX using rexglue init (SDK 0.12+)."
                                            Foreground="#666666" FontSize="12" FontFamily="Segoe UI"
                                            TextWrapping="Wrap" Margin="0,0,0,20"/>
 
@@ -342,21 +342,59 @@
                                              Click="buttonNewBrowse_Click"/>
                                 </Grid>
 
-                                <TextBlock Text="Application Name" Foreground="#CCCCCC"
+                                <TextBlock Text="Project Name" Foreground="#CCCCCC"
                                            FontSize="13" FontFamily="Segoe UI" Margin="0,0,0,6"/>
-                                <Grid Margin="0,0,0,6">
+                                <Grid Margin="0,0,0,4">
                                     <TextBox x:Name="textBoxAppName"
                                              Style="{StaticResource DarkTextBox}" Height="28"
                                              TextChanged="textBoxAppName_TextChanged"/>
-                                    <TextBlock x:Name="placeholderAppName" Text="e.g. my-game"
+                                    <TextBlock x:Name="placeholderAppName" Text="e.g. MyGame"
                                                Foreground="#444444" FontFamily="Segoe UI" FontSize="12"
                                                Margin="7,0,0,0" VerticalAlignment="Center"
                                                IsHitTestVisible="False"/>
                                 </Grid>
+                                <TextBlock x:Name="textNameHint"
+                                           Text="Starts with a letter; letters, digits and _ only."
+                                           Foreground="#555555" FontSize="11" FontFamily="Segoe UI"
+                                           Margin="0,0,0,16"/>
+
+                                <TextBlock Text="Game XEX (default.xex)" Foreground="#CCCCCC"
+                                           FontSize="13" FontFamily="Segoe UI" Margin="0,0,0,6"/>
+                                <Grid Margin="0,0,0,16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="76"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Grid.Column="0" x:Name="textBoxXexPath"
+                                             Style="{StaticResource DarkTextBox}" Height="28"/>
+                                    <Button  Grid.Column="2" Content="Browse"
+                                             Style="{StaticResource ToolbarBtn}" Height="28"
+                                             Click="buttonBrowseXex_Click"/>
+                                </Grid>
+
+                                <TextBlock Text="Game Root (optional, defaults to the XEX folder)" Foreground="#CCCCCC"
+                                           FontSize="13" FontFamily="Segoe UI" Margin="0,0,0,6"/>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="76"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Grid.Column="0" x:Name="textBoxGameRoot"
+                                             Style="{StaticResource DarkTextBox}" Height="28"/>
+                                    <Button  Grid.Column="2" Content="Browse"
+                                             Style="{StaticResource ToolbarBtn}" Height="28"
+                                             Click="buttonBrowseGameRoot_Click"/>
+                                </Grid>
+
+                                <CheckBox x:Name="checkScanDll" Content="Scan the game root for DLL modules (--scan-dll)"
+                                          Foreground="#CCCCCC" FontFamily="Segoe UI" Margin="0,0,0,12"/>
+
                                 <TextBlock x:Name="textFullPath"
                                            Text="Full path: (fill in root and name above)"
                                            Foreground="#555555" FontSize="11" FontFamily="Segoe UI"
-                                           Margin="0,0,0,20"/>
+                                           TextWrapping="Wrap" Margin="0,0,0,20"/>
 
                                 <Button Content="Initialize Project"
                                         Background="#252525" Foreground="#CCCCCC"
@@ -466,9 +504,9 @@
                                 </ContextMenu>
                             </Button.ContextMenu>
                         </Button>
-                        <Button Content="Write [functions]" Style="{StaticResource ToolbarBtn}" Margin="0,0,4,0" Click="buttonWriteFunctions_Click"/>
+                        <Button Content="Write functions" ToolTip="[entrypoint.functions] in a manifest, [functions] in an old config" Style="{StaticResource ToolbarBtn}" Margin="0,0,4,0" Click="buttonWriteFunctions_Click"/>
                         <Button Content="Add addr = {}"     Style="{StaticResource ToolbarBtn}" Margin="0,0,4,0" Click="buttonAddFunctionAddress_Click"/>
-                        <Button Content="Write [rexcrt]"    Style="{StaticResource ToolbarBtn}" Margin="0,0,0,0" Click="buttonWriteRexcrt_Click"/>
+                        <Button Content="Write [shim]" ToolTip="[shim] replaced [rexcrt] in SDK 0.12: ROUTINE = 0xADDRESS" Style="{StaticResource ToolbarBtn}" Margin="0,0,0,0" Click="buttonWriteShim_Click"/>
                     </StackPanel>
                 </Grid>
 

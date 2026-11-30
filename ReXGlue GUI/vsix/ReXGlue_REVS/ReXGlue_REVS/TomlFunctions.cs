@@ -14,15 +14,9 @@ namespace ReXGlue_REVS
 
         public static Tuple<int, int> FindFunctionsSection(IReadOnlyList<string> lines)
         {
-            int start = -1;
-            for (int i = 0; i < lines.Count; i++)
-            {
-                if (lines[i].Trim().Equals("[functions]", StringComparison.OrdinalIgnoreCase))
-                {
-                    start = i;
-                    break;
-                }
-            }
+            // SDK 0.12 manifests use [entrypoint.functions]; a top-level [functions] (shared layer) still works.
+            int start = FindHeader(lines, EntrypointFunctionsHeader);
+            if (start < 0) start = FindHeader(lines, LegacyFunctionsHeader);
             if (start < 0) return Tuple.Create(-1, -1);
 
             int end = lines.Count;
@@ -50,9 +44,52 @@ namespace ReXGlue_REVS
             return count;
         }
 
-        /// <summary>Index at which to insert [functions] so it appears under longjmp_address. Returns list.Count if not found.</summary>
-        private static int IndexAfterLongjmp(IReadOnlyList<string> lines)
+        internal const string EntrypointHeader = "[entrypoint]";
+        internal const string EntrypointFunctionsHeader = "[entrypoint.functions]";
+        internal const string LegacyFunctionsHeader = "[functions]";
+        internal const string ShimHeader = "[shim]";
+        internal const string LegacyRexcrtHeader = "[rexcrt]";
+
+        private static bool IsHeader(string line)
         {
+            string s = line.Trim();
+            return s.StartsWith("[", StringComparison.Ordinal);
+        }
+
+        /// <summary>Line index of a table header such as [entrypoint], ignoring a trailing comment. -1 if absent.</summary>
+        internal static int FindHeader(IReadOnlyList<string> lines, string header)
+        {
+            for (int i = 0; i < lines.Count; i++)
+            {
+                string s = lines[i].Trim();
+                int hash = s.IndexOf('#');
+                if (hash > 0) s = s.Substring(0, hash).TrimEnd();
+                if (s.Equals(header, StringComparison.OrdinalIgnoreCase)) return i;
+            }
+            return -1;
+        }
+
+        /// <summary>True for an SDK 0.12+ manifest (has an [entrypoint] table).</summary>
+        internal static bool IsManifest(IReadOnlyList<string> lines) => FindHeader(lines, EntrypointHeader) >= 0;
+
+        /// <summary>Index just after the last non-blank line of the table that starts at headerIdx.</summary>
+        private static int EndOfTableBody(IReadOnlyList<string> lines, int headerIdx)
+        {
+            int last = headerIdx;
+            for (int i = headerIdx + 1; i < lines.Count; i++)
+            {
+                if (IsHeader(lines[i])) break;
+                if (!string.IsNullOrWhiteSpace(lines[i])) last = i;
+            }
+            return last + 1;
+        }
+
+        /// <summary>Index at which to insert a new functions table: after the [entrypoint] keys in a manifest,
+        /// else under longjmp_address (old *_config.toml layout), else at the end.</summary>
+        private static int IndexForNewFunctionsSection(IReadOnlyList<string> lines)
+        {
+            int ep = FindHeader(lines, EntrypointHeader);
+            if (ep >= 0) return EndOfTableBody(lines, ep);
             for (int i = 0; i < lines.Count; i++)
             {
                 string t = lines[i].Trim();
@@ -62,20 +99,52 @@ namespace ReXGlue_REVS
             return lines.Count;
         }
 
+        private static string NewFunctionsHeaderFor(IReadOnlyList<string> lines) =>
+            IsManifest(lines) ? EntrypointFunctionsHeader : LegacyFunctionsHeader;
+
+        /// <summary>Inserts a blank line and the functions header; returns the header index.</summary>
+        private static int InsertFunctionsHeader(List<string> lines)
+        {
+            string header = NewFunctionsHeaderFor(lines);
+            int insertAt = IndexForNewFunctionsSection(lines);
+            lines.Insert(insertAt, string.Empty);
+            lines.Insert(insertAt + 1, header);
+            return insertAt + 1;
+        }
+
+        /// <summary>Sets KEY = true/false in [entrypoint] (adds or replaces). Returns (lines, changed). No-op without [entrypoint].</summary>
+        public static Tuple<List<string>, bool> SetEntrypointBool(List<string> lines, string key, bool value)
+        {
+            var list = new List<string>(lines);
+            int ep = FindHeader(list, EntrypointHeader);
+            if (ep < 0) return Tuple.Create(lines, false);
+            string want = key + " = " + (value ? "true" : "false");
+            for (int i = ep + 1; i < list.Count && !IsHeader(list[i]); i++)
+            {
+                string t = list[i].Trim();
+                if (!t.StartsWith(key, StringComparison.OrdinalIgnoreCase)) continue;
+                string rest = t.Substring(key.Length).TrimStart();
+                if (!rest.StartsWith("=", StringComparison.Ordinal)) continue;
+                string val = rest.Substring(1).Trim();
+                int hash = val.IndexOf('#');
+                if (hash >= 0) val = val.Substring(0, hash).Trim();
+                if (val.Equals(value ? "true" : "false", StringComparison.OrdinalIgnoreCase)) return Tuple.Create(lines, false);
+                list[i] = want;
+                return Tuple.Create(list, true);
+            }
+            list.Insert(EndOfTableBody(list, ep), want);
+            return Tuple.Create(list, true);
+        }
+
         /// <returns>Item1 = inserted count, Item2 = skipped (already present), Item3 = addresses actually inserted.</returns>
         public static Tuple<int, int, List<string>> InjectAddresses(
             List<string> tomlLines,
             IEnumerable<string> addresses,
             Func<string, string> commentForAddress = null)
         {
-            int headerIdx = tomlLines.FindIndex(l => l.Trim().Equals("[functions]", StringComparison.OrdinalIgnoreCase));
+            int headerIdx = FindFunctionsSection(tomlLines).Item1;
             if (headerIdx < 0)
-            {
-                int insertAt = IndexAfterLongjmp(tomlLines);
-                tomlLines.Insert(insertAt, string.Empty);
-                tomlLines.Insert(insertAt + 1, "[functions]");
-                headerIdx = insertAt + 1;
-            }
+                headerIdx = InsertFunctionsHeader(tomlLines);
 
             var se = FindFunctionsSection(tomlLines);
             int funcEnd = se.Item2;
@@ -143,7 +212,8 @@ namespace ReXGlue_REVS
             return Tuple.Create(newLines, removed);
         }
 
-        /// <summary>Append setjmp_address and longjmp_address if not present. Returns (newLines, added).</summary>
+        /// <summary>Add setjmp_address and longjmp_address if not present: inside [entrypoint] for an SDK 0.12+
+        /// manifest (they are binary-table keys), else appended at the end (old *_config.toml). Returns (newLines, added).</summary>
         public static Tuple<List<string>, bool> AddSetjmpLongjmp(List<string> lines)
         {
             string joined = string.Join("\n", lines);
@@ -151,6 +221,14 @@ namespace ReXGlue_REVS
                 joined.IndexOf("longjmp_address", StringComparison.OrdinalIgnoreCase) >= 0)
                 return Tuple.Create(lines, false);
             var list = new List<string>(lines);
+            int ep = FindHeader(list, EntrypointHeader);
+            if (ep >= 0)
+            {
+                int at = EndOfTableBody(list, ep);
+                list.Insert(at, "setjmp_address  = 0x00000000");
+                list.Insert(at + 1, "longjmp_address = 0x00000000");
+                return Tuple.Create(list, true);
+            }
             if (list.Count > 0 && !string.IsNullOrWhiteSpace(list[list.Count - 1]))
                 list.Add(string.Empty);
             list.Add("setjmp_address  = 0x00000000");
@@ -158,27 +236,30 @@ namespace ReXGlue_REVS
             return Tuple.Create(list, true);
         }
 
-        /// <summary>Insert [functions] if not present, immediately after longjmp_address (or at end if no longjmp line).</summary>
+        /// <summary>Insert the functions table if not present: [entrypoint.functions] after the [entrypoint] keys
+        /// in a manifest, else [functions] after longjmp_address (or at end).</summary>
         public static Tuple<List<string>, bool> EnsureFunctionsSection(List<string> lines)
         {
-            if (lines.Any(l => l.Trim().Equals("[functions]", StringComparison.OrdinalIgnoreCase)))
+            if (FindFunctionsSection(lines).Item1 >= 0)
                 return Tuple.Create(lines, false);
             var list = new List<string>(lines);
-            int insertAt = IndexAfterLongjmp(list);
-            list.Insert(insertAt, string.Empty);
-            list.Insert(insertAt + 1, "[functions]");
+            InsertFunctionsHeader(list);
             return Tuple.Create(list, true);
         }
 
-        /// <summary>Append [rexcrt] if not present. Returns (newLines, true if inserted).</summary>
-        public static Tuple<List<string>, bool> EnsureRexcrtSection(List<string> lines)
+        /// <summary>True when the file still has the old [rexcrt] table, which makes SDK 0.12+ codegen fail to load the manifest.</summary>
+        public static bool HasLegacyRexcrt(IReadOnlyList<string> lines) => FindHeader(lines, LegacyRexcrtHeader) >= 0;
+
+        /// <summary>Append [shim] (replaced [rexcrt] in SDK 0.12) if not present. Returns (newLines, true if inserted).
+        /// Each entry is ROUTINE_NAME = 0xADDRESS; `rexglue list shim` prints the names.</summary>
+        public static Tuple<List<string>, bool> EnsureShimSection(List<string> lines)
         {
-            if (lines.Any(l => l.Trim().Equals("[rexcrt]", StringComparison.OrdinalIgnoreCase)))
+            if (FindHeader(lines, ShimHeader) >= 0)
                 return Tuple.Create(lines, false);
             var list = new List<string>(lines);
             if (list.Count > 0 && !string.IsNullOrWhiteSpace(list[list.Count - 1]))
                 list.Add(string.Empty);
-            list.Add("[rexcrt]");
+            list.Add(ShimHeader);
             return Tuple.Create(list, true);
         }
 
@@ -202,7 +283,7 @@ namespace ReXGlue_REVS
                         string valStr = line.Substring(eq + 1).Trim();
                         if (clearName && clearParent && clearSize) { newLines.Add(addr + " = {}"); cleared++; continue; }
                         var inner = ParseBraceFields(valStr);
-                        bool changed = (clearName && inner.Remove("name")) | (clearParent && inner.Remove("parent")) | (clearSize && inner.Remove("size"));
+                        bool changed = (clearName && inner.Remove("name")) | (clearParent && inner.Remove("parent")) | (clearSize && (inner.Remove("size") | inner.Remove("end")));
                         if (changed) { newLines.Add(addr + " = " + RebuildBraceFields(inner)); cleared++; continue; }
                     }
                 }

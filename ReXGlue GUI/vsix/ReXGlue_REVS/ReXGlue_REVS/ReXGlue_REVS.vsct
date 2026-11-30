@@ -35,12 +35,6 @@
           <ButtonText>Initialize New Project...</ButtonText>
         </Strings>
       </Button>
-      <Button guid="guidReXGlueCommandSet" id="cmdidMigrateProject" priority="0x0210" type="Button">
-        <Parent guid="guidReXGlueCommandSet" id="ReXGlueMenuGroup"/>
-        <Strings>
-          <ButtonText>Migrate Project (rexglue migrate)...</ButtonText>
-        </Strings>
-      </Button>
       <Button guid="guidReXGlueCommandSet" id="cmdidShowWindowView" priority="0x0100" type="Button">
         <Parent guid="guidReXGlueCommandSet" id="ReXGlueViewWindowGroup"/>
         <Strings>
@@ -89,7 +83,6 @@
       <IDSymbol name="cmdidShowWindow" value="0x0103"/>
       <IDSymbol name="cmdidShowWindowView" value="0x0104"/>
       <IDSymbol name="cmdidInitProject" value="0x0105"/>
-      <IDSymbol name="cmdidMigrateProject" value="0x0106"/>
       <IDSymbol name="cmdidWikiHome" value="0x0107"/>
       <IDSymbol name="cmdidWikiGettingStarted" value="0x0108"/>
       <IDSymbol name="cmdidWikiToml" value="0x0109"/>

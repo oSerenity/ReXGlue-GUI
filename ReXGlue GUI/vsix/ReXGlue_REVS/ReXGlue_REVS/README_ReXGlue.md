@@ -1,6 +1,6 @@
 # ReXGlue Visual Studio Extension
 
-Automate ReXGlue codegen from Visual Studio: on breakpoint, read `ctx.ctr.u32`, inject addresses into your TOML `[functions]`, run `rexglue codegen`, then build and continue debugging.
+Automate ReXGlue codegen from Visual Studio: on breakpoint, read `ctx.ctr.u32`, inject addresses into your manifest's functions table (`[entrypoint.functions]`, or `[functions]` in an older config), run `rexglue codegen`, then build and continue debugging.
 
 ---
 
@@ -17,9 +17,9 @@ Build in **Visual Studio** (the VSIX needs the VS SDK and EnvDTE from your insta
 ## Quick start (in Visual Studio)
 
 1. **Tools → ReXGlue** or **View → Other Windows → ReXGlue** — open the ReXGlue tool window.
-2. **Tools → SDK Documentation (Wiki)** — links to the [rexglue-sdk wiki](https://github.com/rexglue/rexglue-sdk/wiki) (Getting Started, TOML reference, CLI, codegen pipeline). **Tools → Migrate Project** runs `rexglue migrate`.
-3. In the panel: **Set TOML Path (Solution)** — use your `*_config.toml` from `rexglue init` (e.g. `mygame_config.toml`). After **Initialize New Project**, the extension picks that file automatically when possible.
-4. **Code generation** section: optional **`--force`**, **`--enable_exception_handlers`**, and **log level** apply to **Run Code Generation**, **Fetch Once**, and **Auto Cycle**.
+2. **Tools → SDK Documentation (Wiki)** — links to the [rexglue-sdk wiki](https://github.com/rexglue/rexglue-sdk/wiki) (Getting Started, TOML reference, CLI, codegen pipeline).
+3. In the panel: **Set TOML Path (Solution)** — use the `<name>_manifest.toml` that `rexglue init` writes (e.g. `MyGame_manifest.toml`; older projects used `*_config.toml`). After **Initialize New Project**, the extension picks that file automatically when possible.
+4. **Code generation** section: optional **`--force`**, **Exception handlers** (writes `generate_exception_handlers = true` into `[entrypoint]`; SDK 0.12 removed the CLI flag) and **log level** (`--log-level`) apply to **Run Code Generation**, **Fetch Once**, and **Auto Cycle**.
 5. Use **Fetch Once (codegen)** or **Auto Cycle** (see workflow below). Output appears in the tool window **Output** area.
 
 ---
@@ -32,11 +32,11 @@ Choose the ReXGlue SDK you will use for the game.
 
 ### 2. Create a new project (the game)
 
-Using the **ReXGlue GUI** (or the SDK), create a new project — the game project. The GUI’s **Initialize New Project** creates the folder and runs `rexglue init`; it also creates **`.vs/launch.vs.json`** for that project so you can start debugging with the correct target and args (e.g. `assets` path, `--enable_console=true`). This is the solution you will open in Visual Studio and debug.
+Using the **ReXGlue GUI** (or the SDK), create a new project — the game project. The GUI’s **Initialize New Project** creates the folder and runs `rexglue init --project-name <name> --xex-path <default.xex> --project-root <folder>` (optional `--game-root`, `--scan-dll`). The project name must start with a letter and use only letters, digits and `_`, and the game files must be on the same drive as the project. It also creates **`.vs/launch.vs.json`** so you can start debugging with the correct target (`<name>.exe`) and args (`--title.game_root=<game folder>`, `--log.level=debug`, `--gpu.vsync=false`, `--log.file_name=debug.log`). This is the solution you will open in Visual Studio and debug.
 
 ### 3. Optional: set jump addresses in TOML
 
-In your ReXGlue TOML config you can optionally add:
+In your manifest you can optionally add these under `[entrypoint]` (the **+ setjmp/longjmp** button puts them there):
 
 ```toml
 setjmp_address  = 0x80000000
@@ -48,7 +48,7 @@ longjmp_address = 0x8xxxxxxxxx
 ### 4. First gen and capture addresses
 
 - Run **gen** (e.g. `rexglue codegen` or **ReXGlue: Fetch Once** in VS).
-- From the **output** of that run, capture some addresses and add them to the TOML `[functions]` section (or leave `[functions]` empty and let the debug loop fill it).
+- From the **output** of that run, capture some addresses and add them to the functions table, `[entrypoint.functions]` (or leave it empty and let the debug loop fill it).
 
 ### 5. Generated files
 
@@ -88,7 +88,7 @@ Once `ctx` is available and you’re breaking where `ctx.ctr.u32` is valid:
 2. Start debugging and hit a breakpoint where `ctx` is in scope.
 3. On break, the extension:
    - Grabs the address from **`ctx.ctr.u32`**.
-   - Updates the TOML **`[functions]`** with that address (no duplicates).
+   - Updates the functions table (**`[entrypoint.functions]`**, or **`[functions]`** in an older config) with that address (no duplicates).
    - **Stops debugging**.
    - Runs **`rexglue codegen "<toml_path>"`**.
    - When codegen **finishes**, it builds the solution and **starts debugging again** so you can hit the next break and capture more addresses.
@@ -104,10 +104,10 @@ Turn **off** Auto Cycle when you’re done (same command or tool window button).
 - **Tools → ReXGlue** or **View → Other Windows → ReXGlue** — opens the ReXGlue tool window. All features live there (no separate menu commands).
 
 **ReXGlue tool window** (same feature set as the desktop ReXGlue GUI):
-- **TOML**: path display, **[functions]** count, **Set TOML Path**, **Open TOML in Editor**
-- **TOML editor**: **Reload**, **Save**; toolbar: **+ setjmp/longjmp**, **Remove Dupes**, **Clear Values**, **Write [functions]**, **Add addr = {}**, **Write [rexcrt]**; **Starter** templates (= {}, = { name, size }, = { parent, size }); **Save Backup**, **Load Backup**
+- **TOML**: path display, functions count, **Set TOML Path**, **Open TOML in Editor**
+- **TOML editor**: **Reload**, **Save**; toolbar: **+ setjmp/longjmp**, **Remove Dupes**, **Clear Values**, **Write functions table**, **Add addr = {}**, **Write [shim]** (`[shim]` replaced `[rexcrt]` in SDK 0.12; a leftover `[rexcrt]` makes codegen fail); **Starter** templates (= {}, = { name, size }, = { parent, size }); **Save Backup**, **Load Backup**
 - **Code generation**: **Fetch Once (codegen)**, **Auto Cycle** (on break → update TOML → stop debug → codegen → build & start again)
-- **Address Parser**: paste text, **Parse** (" from 0x..." → ADDR = {}), **Copy output**, **Add to [functions]**
+- **Address Parser**: paste text, **Parse** (" from 0x..." → ADDR = {}), **Copy output**, **Add to functions table**
 - **Output**: **Open ReXGlue output pane** (View → Output → ReXGlue)
 
 All codegen and build output appears in the **ReXGlue** pane (**View → Output**, “Show output from” → ReXGlue).
@@ -127,5 +127,5 @@ All codegen and build output appears in the **ReXGlue** pane (**View → Output*
 
 - **Visual Studio 2022** (or version matching the VSIX).
 - **rexglue** on `PATH` so the extension can run `rexglue codegen "<toml path>"`.
-- ReXGlue TOML with a **`[functions]`** section for address injection.
+- ReXGlue SDK **0.12** or newer, and a manifest from `rexglue init` (the functions table is created on first inject).
 - Your game/runtime must expose **`ctx`** (and `ctx.ctr.u32`) at the breakpoint so the debugger can evaluate it; add it if the game doesn’t have it by default.

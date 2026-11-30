@@ -53,7 +53,7 @@
             <Border Background="#1E1E1E" BorderBrush="#3F3F46" BorderThickness="1" Padding="8,6" Margin="0,0,0,4">
                 <TextBlock x:Name="textTomlPath" Text="Not set" Foreground="#9E9E9E" FontSize="11" TextWrapping="Wrap" ToolTip="Path to ReXGlue TOML for this solution"/>
             </Border>
-            <TextBlock x:Name="textFunctionCount" Text="[functions]: —" Foreground="#6E6E6E" FontSize="11" Margin="0,0,0,8"/>
+            <TextBlock x:Name="textFunctionCount" Text="Functions: —" Foreground="#6E6E6E" FontSize="11" Margin="0,0,0,8"/>
             <Button x:Name="buttonSetToml" Content="Set TOML Path (Solution)" Click="ButtonSetToml_Click" Margin="0,0,0,8"
                     Height="28" Background="#0E639C" Foreground="White" BorderThickness="0" Cursor="Hand"/>
 
@@ -72,9 +72,9 @@
                 <Button x:Name="buttonStripCtxCtr" Content="Strip ctx.ctr labels" Click="ButtonStripCtxCtr_Click" Margin="0,0,4,0" Height="24" Background="#3F3F46" Foreground="#CCCCCC" BorderThickness="0" Cursor="Hand"
                         ToolTip="Remove trailing # ctx.ctr.u32[n] comments from all lines"/>
                 <Button x:Name="buttonClearValues" Content="Clear Values" Click="ButtonClearValues_Click" Margin="0,0,4,0" Height="24" Background="#3F3F46" Foreground="#CCCCCC" BorderThickness="0" Cursor="Hand"/>
-                <Button x:Name="buttonWriteFunctions" Content="Write [functions]" Click="ButtonWriteFunctions_Click" Margin="0,0,4,0" Height="24" Background="#3F3F46" Foreground="#CCCCCC" BorderThickness="0" Cursor="Hand"/>
+                <Button x:Name="buttonWriteFunctions" Content="Write functions table" ToolTip="[entrypoint.functions] in a manifest, [functions] in an old config" Click="ButtonWriteFunctions_Click" Margin="0,0,4,0" Height="24" Background="#3F3F46" Foreground="#CCCCCC" BorderThickness="0" Cursor="Hand"/>
                 <Button x:Name="buttonAddAddr" Content="Add addr = {}" Click="ButtonAddAddr_Click" Margin="0,0,4,0" Height="24" Background="#3F3F46" Foreground="#CCCCCC" BorderThickness="0" Cursor="Hand"/>
-                <Button x:Name="buttonWriteRexcrt" Content="Write [rexcrt]" Click="ButtonWriteRexcrt_Click" Height="24" Background="#3F3F46" Foreground="#CCCCCC" BorderThickness="0" Cursor="Hand"/>
+                <Button x:Name="buttonWriteRexcrt" Content="Write [shim]" ToolTip="[shim] replaced [rexcrt] in SDK 0.12: ROUTINE = 0xADDRESS" Click="ButtonWriteRexcrt_Click" Height="24" Background="#3F3F46" Foreground="#CCCCCC" BorderThickness="0" Cursor="Hand"/>
             </StackPanel>
             <!-- Starter templates (desktop chips) -->
             <TextBlock Text="Starter:" Foreground="#888888" FontSize="11" Margin="0,2,0,2"/>
@@ -100,7 +100,7 @@
             <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                 <CheckBox x:Name="checkCodegenForce" Content="--force" Foreground="#D4D4D4" Margin="0,0,12,0" VerticalAlignment="Center"
                           Checked="CodegenOption_Changed" Unchecked="CodegenOption_Changed"/>
-                <CheckBox x:Name="checkCodegenExHandlers" Content="--enable_exception_handlers" Foreground="#D4D4D4" Margin="0,0,12,0" VerticalAlignment="Center"
+                <CheckBox x:Name="checkCodegenExHandlers" Content="Exception handlers" ToolTip="Writes generate_exception_handlers = true into [entrypoint] before codegen (SDK 0.12 removed the CLI flag)" Foreground="#D4D4D4" Margin="0,0,12,0" VerticalAlignment="Center"
                           Checked="CodegenOption_Changed" Unchecked="CodegenOption_Changed"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" Margin="0,0,0,6">

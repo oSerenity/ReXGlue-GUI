@@ -18,7 +18,6 @@ namespace ReXGlue_REVS
         public const int CmdIdShowWindow = 0x0103;
         public const int CmdIdShowWindowView = 0x0104;
         public const int CmdIdInitProject = 0x0105;
-        public const int CmdIdMigrateProject = 0x0106;
         public const int CmdIdWikiHome = 0x0107;
         public const int CmdIdWikiGettingStarted = 0x0108;
         public const int CmdIdWikiToml = 0x0109;
@@ -77,7 +76,6 @@ namespace ReXGlue_REVS
             mcs.AddCommand(new OleMenuCommand(OnShowWindow, new CommandID(CommandSet, CmdIdShowWindow)));
             mcs.AddCommand(new OleMenuCommand(OnShowWindow, new CommandID(CommandSet, CmdIdShowWindowView)));
             mcs.AddCommand(new OleMenuCommand(OnInitProject, new CommandID(CommandSet, CmdIdInitProject)));
-            mcs.AddCommand(new OleMenuCommand(OnMigrateProject, new CommandID(CommandSet, CmdIdMigrateProject)));
             foreach (var (cmdId, suffix) in new[]
             {
                 (CmdIdWikiHome, ""),
@@ -129,29 +127,6 @@ namespace ReXGlue_REVS
                     }
                     else
                         await WriteOutputAsync("[ReXGlue] Init finished; expected config at:\n  " + tomlPath + "\nUse Set TOML Path if different.");
-                }
-            });
-        }
-
-        private static void OnMigrateProject(object sender, EventArgs e)
-        {
-            ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
-            {
-                await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-                if (_package == null) return;
-                using (var fbd = new FolderBrowserDialog())
-                {
-                    fbd.Description = "Select ReXGlue project root (folder with CMakeLists.txt)";
-                    if (fbd.ShowDialog() != DialogResult.OK) return;
-                    bool force = MessageBox.Show(
-                        "Run migrate with --force? (Skips confirmation when overwriting templates.)",
-                        "rexglue migrate",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Question) == DialogResult.Yes;
-                    string appRoot = fbd.SelectedPath;
-                    int code = await RexglueRunner.RunMigrateAsync(appRoot, force).ConfigureAwait(false);
-                    if (code == 0 && _package != null)
-                        await PostMigrateRefreshCMakeAsync(appRoot);
                 }
             });
         }
@@ -409,32 +384,6 @@ namespace ReXGlue_REVS
             // TOML lives inside the opened workspace → user has the right tree; do not nag.
             if (CMakeWorkspaceHelper.IsDescendantOrSameDirectory(tomlDir, solutionDir)) return false;
             return true;
-        }
-
-        private static async Task PostMigrateRefreshCMakeAsync(string appRoot)
-        {
-            if (_package == null) return;
-            await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
-            if (CMakeWorkspaceHelper.TryDeleteOutFolder(appRoot, out string delErr))
-                await WriteOutputAsync("[ReXGlue] Removed folder: " + Path.Combine(appRoot, "out"));
-            else if (!string.IsNullOrEmpty(delErr))
-                await WriteOutputAsync("[ReXGlue] Could not remove out folder: " + delErr);
-
-            var dte = await _package.GetServiceAsync(typeof(DTE)) as DTE2;
-            if (dte != null)
-            {
-                foreach (string cmd in ReXGlueConstants.CMakeDeleteCacheCommands)
-                {
-                    try
-                    {
-                        dte.ExecuteCommand(cmd);
-                        await WriteOutputAsync("[ReXGlue] Ran VS command: " + cmd + " (if CMake workspace is open).");
-                        return;
-                    }
-                    catch { }
-                }
-            }
-            await WriteOutputAsync("[ReXGlue] If CMake still looks wrong: CMake menu → Delete Cache and Reconfigure, or reopen the folder.");
         }
 
         internal static async Task DoOpenTomlInEditorAsync()

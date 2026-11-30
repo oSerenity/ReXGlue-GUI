@@ -172,27 +172,17 @@ namespace ReXGlue_GUI
             try { return Path.GetFullPath(p.Trim()); } catch { return p.Trim(); }
         }
 
-        /// <summary>Derives the default executable name for launch.vs.json (e.g. "Army of Two" -> "army_of_two.exe").</summary>
-        private static string AppNameToExeName(string appName)
-        {
-            if (string.IsNullOrWhiteSpace(appName)) return "app.exe";
-            var sb = new System.Text.StringBuilder(appName.Trim().ToLowerInvariant());
-            for (int i = 0; i < sb.Length; i++)
-            {
-                if (sb[i] == ' ' || sb[i] == '-') sb[i] = '_';
-            }
-            if (sb.Length == 0) return "app.exe";
-            return sb.ToString().TrimEnd('_') + ".exe";
-        }
+        /// <summary>The CMake target and executable keep the project name as typed (SDK 0.12+ init template).</summary>
+        private static string ProjectNameToExeName(string projectName) =>
+            string.IsNullOrWhiteSpace(projectName) ? "app.exe" : projectName.Trim() + ".exe";
 
         /// <summary>Writes .vs/launch.vs.json so the new project can be debugged from VS with the correct target and args.</summary>
-        private static void WriteLaunchVsJson(string projectRoot, string appName)
+        private static void WriteLaunchVsJson(string projectRoot, string projectName, string gameRoot)
         {
             string vsDir = Path.Combine(projectRoot, ".vs");
             Directory.CreateDirectory(vsDir);
-            string exeName = AppNameToExeName(appName);
-            string assetsPath = Path.Combine(projectRoot, "assets");
-            string assetsPathEscaped = assetsPath.Replace("\\", "\\\\");
+            string exeName = ProjectNameToExeName(projectName);
+            string gameRootEscaped = gameRoot.Replace("\\", "\\\\").Replace("\"", "");
             string json =
                 "{\n" +
                 "  \"version\": \"0.2.1\",\n" +
@@ -204,11 +194,10 @@ namespace ReXGlue_GUI
                 "      \"projectTarget\": \"" + exeName + "\",\n" +
                 "      \"name\": \"" + exeName + "\",\n" +
                 "      \"args\": [\n" +
-                "        \"" + assetsPathEscaped + "\",\n" +
-                "        \"--enable_console=true\",\n" +
-                "        \"--log_level=debug\",\n" +
-                "        \"--vsync=false\",\n" +
-                "        \"--log_file=logs/debug.log\"\n" +
+                "        \"--title.game_root=" + gameRootEscaped + "\",\n" +
+                "        \"--log.level=debug\",\n" +
+                "        \"--gpu.vsync=false\",\n" +
+                "        \"--log.file_name=debug.log\"\n" +
                 "      ]\n" +
                 "    }\n" +
                 "  ]\n" +
@@ -374,11 +363,10 @@ namespace ReXGlue_GUI
                 { lines[i] = $"longjmp_address = {longjmp}"; applied++; longjmp = null; }
             }
 
-            // Append any not found — insert before [functions] or at end
+            // Append any not found: end of [entrypoint] in a manifest, else before the functions table, else at end
             if (setjmp != null || longjmp != null)
             {
-                int funcIdx  = lines.FindIndex(l => l.Trim().Equals("[functions]", StringComparison.OrdinalIgnoreCase));
-                int insertAt = funcIdx >= 0 ? funcIdx : lines.Count;
+                int insertAt = ManifestToml.SetjmpInsertIndex(lines);
                 if (setjmp  != null) { lines.Insert(insertAt, $"setjmp_address = {setjmp}");   insertAt++; applied++; }
                 if (longjmp != null) { lines.Insert(insertAt, $"longjmp_address = {longjmp}"); applied++; }
             }
@@ -596,15 +584,75 @@ namespace ReXGlue_GUI
             textFullPath.Text = (!string.IsNullOrWhiteSpace(root) && !string.IsNullOrWhiteSpace(app))
                 ? $"Full path: {Path.Combine(root, app)}"
                 : "Full path: (fill in root and name above)";
+            if (textNameHint != null)
+                textNameHint.Foreground = new System.Windows.Media.SolidColorBrush(app.Length == 0 || ManifestToml.IsValidProjectName(app)
+                    ? System.Windows.Media.Color.FromRgb(0x55, 0x55, 0x55)
+                    : System.Windows.Media.Color.FromRgb(0xE0, 0x6C, 0x6C));
+        }
+
+        private void buttonBrowseXex_Click(object sender, RoutedEventArgs e)
+        {
+            string? xex = BrowseForFile("Select the game XEX", "Xbox 360 executable (*.xex)|*.xex|All files (*.*)|*.*");
+            if (xex == null) return;
+            textBoxXexPath.Text = xex;
+            if (string.IsNullOrWhiteSpace(textBoxAppName.Text))
+            {
+                string suggested = ManifestToml.SuggestProjectName(Path.GetFileName(Path.GetDirectoryName(xex) ?? string.Empty));
+                if (suggested.Length > 0) textBoxAppName.Text = suggested;
+            }
+        }
+
+        private void buttonBrowseGameRoot_Click(object sender, RoutedEventArgs e)
+        {
+            string? s = BrowseForFolder("Select the game root (the folder that holds the game files)");
+            if (s != null) textBoxGameRoot.Text = s;
+        }
+
+        private static bool SameDrive(string a, string b)
+        {
+            try { return string.Equals(Path.GetPathRoot(Path.GetFullPath(a)), Path.GetPathRoot(Path.GetFullPath(b)), StringComparison.OrdinalIgnoreCase); }
+            catch { return true; }
+        }
+
+        private static bool IsInside(string file, string folder)
+        {
+            try
+            {
+                string d = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar;
+                return Path.GetFullPath(file).StartsWith(d, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return true; }
         }
 
         private async void buttonInitProject_Click(object sender, RoutedEventArgs e)
         {
-            string root = NormalizePath(textBoxNewProjectRoot.Text);
-            string app  = textBoxAppName.Text?.Trim() ?? string.Empty;
-            if (!Require(root, "Please select a valid Root Folder.", "Missing Root") || !Directory.Exists(root))
+            string root     = NormalizePath(textBoxNewProjectRoot.Text);
+            string app      = textBoxAppName.Text?.Trim() ?? string.Empty;
+            string xex      = NormalizePath(textBoxXexPath.Text.Trim('"'));
+            string gameRoot = NormalizePath(textBoxGameRoot.Text.Trim('"'));
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root))
             { MessageBox.Show("Please select a valid Root Folder.", "Missing Root", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
-            if (!Require(app, "Please enter an Application Name.", "Missing Name")) return;
+            if (!Require(app, "Please enter a Project Name.", "Missing Name")) return;
+            if (!ManifestToml.IsValidProjectName(app))
+            {
+                string suggested = ManifestToml.SuggestProjectName(app);
+                MessageBox.Show("The project name must start with a letter and use only letters, digits and _."
+                    + (suggested.Length > 0 ? $"\nFor example: {suggested}" : string.Empty), "Invalid Name", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(xex) || !File.Exists(xex))
+            { MessageBox.Show("Please select the game XEX (rexglue init needs it).", "Missing XEX", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+            if (gameRoot.Length > 0 && !Directory.Exists(gameRoot))
+            { MessageBox.Show("Game root does not exist.", "Invalid Game Root", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+            if (gameRoot.Length > 0 && !IsInside(xex, gameRoot))
+            { MessageBox.Show("The XEX must be inside the game root.", "Invalid Game Root", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+            string effectiveGameRoot = gameRoot.Length > 0 ? gameRoot : Path.GetDirectoryName(xex) ?? string.Empty;
+            if (!SameDrive(effectiveGameRoot, root))
+            {
+                MessageBox.Show("The game files and the project must be on the same drive: the manifest stores the game root as a path relative to the project.",
+                    "Different Drives", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
 
             string fullPath = Path.Combine(root, app);
             textBoxCodeGenDir.Text     = fullPath;
@@ -615,25 +663,32 @@ namespace ReXGlue_GUI
             try
             {
                 Directory.CreateDirectory(fullPath);
-                string args = $"init --app_name \"{app}\" --app_root \"{fullPath}\"";
+                string args = $"init --project-name \"{app}\" --xex-path \"{xex}\" --project-root \"{fullPath}\"";
+                if (gameRoot.Length > 0) args += $" --game-root \"{gameRoot}\"";
+                if (checkScanDll.IsChecked == true) args += " --scan-dll";
                 AppendOutput($"[Initialize Project]\n  Command: rexglue {args}");
 
-                Process? proc = RunRexglue(root, args);
+                Process? proc = RunRexglue(fullPath, args);
                 if (proc == null) { ShowProcessError("[Initialize Project]"); return; }
 
                 await Task.Run(() => proc.WaitForExit());
                 bool initOk = proc.ExitCode == 0;
                 AppendOutput($"[Initialize Project] ExitCode: {proc.ExitCode}", initOk ? OutOk : OutErr);
-                try { Directory.CreateDirectory(Path.Combine(fullPath, "assets")); } catch { }
 
                 if (initOk)
                 {
                     try
                     {
-                        WriteLaunchVsJson(fullPath, app);
-                        AppendOutput($"[Initialize Project] Created .vs/launch.vs.json for {AppNameToExeName(app)}", OutOk);
+                        WriteLaunchVsJson(fullPath, app, Path.GetFullPath(effectiveGameRoot));
+                        AppendOutput($"[Initialize Project] Created .vs/launch.vs.json for {ProjectNameToExeName(app)}", OutOk);
                     }
                     catch (Exception lex) { AppendOutput($"[Launch config] {lex.Message}"); }
+                    string? manifest = ManifestToml.FindManifest(fullPath, app);
+                    if (manifest != null)
+                    {
+                        LoadTomlFile(manifest);
+                        AppendOutput($"[Initialize Project] Loaded {manifest}", OutOk);
+                    }
                     MessageBox.Show($"Project initialized at:\n{fullPath}", "Initialize Project", MessageBoxButton.OK, MessageBoxImage.Information);
                 }
                 else
@@ -692,27 +747,15 @@ namespace ReXGlue_GUI
 
         private void buttonWriteFunctions_Click(object sender, RoutedEventArgs e)
         {
-            string text = GetEditorText();
-            if (text.Contains("[functions]"))
-            { MessageBox.Show("[functions] section already exists.", "Already Present", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+            var lines = NormalizedLines(GetEditorText());
+            if (ManifestToml.FindFunctionsHeader(lines) >= 0)
+            { MessageBox.Show("The functions table already exists.", "Already Present", MessageBoxButton.OK, MessageBoxImage.Information); return; }
 
-            var lines = NormalizedLines(text);
-            int insertAt = IndexAfterLongjmpLine(lines);
-            lines.Insert(insertAt, string.Empty);
-            lines.Insert(insertAt + 1, "[functions]");
+            int headerIdx = ManifestToml.EnsureFunctionsHeader(lines);
             SetEditorText(string.Join("\n", lines));
-            AppendOutput("[Functions] Wrote [functions] after longjmp_address (or at end if missing).");
-        }
-
-        /// <summary>Line index after longjmp_address row, or lines.Count if not found.</summary>
-        private static int IndexAfterLongjmpLine(List<string> lines)
-        {
-            for (int i = 0; i < lines.Count; i++)
-            {
-                if (lines[i].Trim().StartsWith("longjmp_address", StringComparison.OrdinalIgnoreCase))
-                    return i + 1;
-            }
-            return lines.Count;
+            AppendOutput(lines[headerIdx] == ManifestToml.EntrypointFunctionsHeader
+                ? "[Functions] Wrote [entrypoint.functions] after the [entrypoint] keys."
+                : "[Functions] Wrote [functions] after longjmp_address (or at end if missing).");
         }
 
         private void buttonAddFunctionAddress_Click(object sender, RoutedEventArgs e)
@@ -759,18 +802,19 @@ namespace ReXGlue_GUI
             catch { return null; }
         }
 
-        private void buttonWriteRexcrt_Click(object sender, RoutedEventArgs e)
+        private void buttonWriteShim_Click(object sender, RoutedEventArgs e)
         {
-            string text = GetEditorText();
-            if (text.IndexOf("[rexcrt]", StringComparison.OrdinalIgnoreCase) >= 0)
-            { MessageBox.Show("[rexcrt] section already present.", "Already Present", MessageBoxButton.OK, MessageBoxImage.Information); return; }
+            var lines = NormalizedLines(GetEditorText());
+            if (ManifestToml.FindHeader(lines, ManifestToml.LegacyRexcrtHeader) >= 0)
+                AppendOutput("[rexcrt] is no longer supported (SDK 0.12+): move its entries to [shim] and remove [rexcrt], or codegen will fail to load the manifest.", OutWarn);
+            if (ManifestToml.FindHeader(lines, ManifestToml.ShimHeader) >= 0)
+            { MessageBox.Show("[shim] section already present.", "Already Present", MessageBoxButton.OK, MessageBoxImage.Information); return; }
 
-            var lines = NormalizedLines(text);
             if (lines.Count > 0 && !string.IsNullOrWhiteSpace(lines[^1]))
                 lines.Add(string.Empty);
-            lines.Add("[rexcrt]");
+            lines.Add(ManifestToml.ShimHeader);
             SetEditorText(string.Join("\n", lines));
-            AppendOutput("Wrote [rexcrt] header at end.");
+            AppendOutput("Wrote [shim] header at end (entries: ROUTINE = 0xADDRESS; see rexglue list shim).");
         }
 
         // ── EDITOR STATE ──────────────────────────────────────────────────
@@ -1323,7 +1367,11 @@ namespace ReXGlue_GUI
             string text = GetEditorText();
             if (text.Contains("setjmp_address") || text.Contains("longjmp_address"))
             { MessageBox.Show("setjmp/longjmp entries are already present.", "Already Added", MessageBoxButton.OK, MessageBoxImage.Information); return; }
-            SetEditorText(text.TrimEnd('\n', '\r') + "\nsetjmp_address = 0x00000000\nlongjmp_address = 0x00000000\n");
+            var lines = NormalizedLines(text);
+            int insertAt = ManifestToml.SetjmpInsertIndex(lines);
+            lines.Insert(insertAt, "setjmp_address = 0x00000000");
+            lines.Insert(insertAt + 1, "longjmp_address = 0x00000000");
+            SetEditorText(string.Join("\n", lines));
             AppendOutput("[Added] setjmp_address and longjmp_address entries.");
         }
 
@@ -1345,7 +1393,7 @@ namespace ReXGlue_GUI
         // Returns (start, end) where start is the header index, end is exclusive end of section.
         private static (int start, int end) FindFunctionSection(List<string> lines)
         {
-            int start = lines.FindIndex(l => l.Trim().Equals("[functions]", StringComparison.OrdinalIgnoreCase));
+            int start = ManifestToml.FindFunctionsHeader(lines);
             if (start < 0) return (-1, -1);
             int end = lines.Count;
             for (int i = start + 1; i < lines.Count; i++)
@@ -1361,15 +1409,7 @@ namespace ReXGlue_GUI
         private static (int inserted, int skipped) InjectAddressesIntoFunctions(
             List<string> tomlLines, IEnumerable<string> addresses, string? comment = null)
         {
-            int headerIdx = tomlLines.FindIndex(l =>
-                l.Trim().Equals("[functions]", StringComparison.OrdinalIgnoreCase));
-            if (headerIdx < 0)
-            {
-                int headerInsertPos = IndexAfterLongjmpLine(tomlLines);
-                tomlLines.Insert(headerInsertPos, string.Empty);
-                tomlLines.Insert(headerInsertPos + 1, "[functions]");
-                headerIdx = headerInsertPos + 1;
-            }
+            int headerIdx = ManifestToml.EnsureFunctionsHeader(tomlLines);
 
             var (_, funcEnd) = FindFunctionSection(tomlLines);
             var existing     = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1399,7 +1439,7 @@ namespace ReXGlue_GUI
         {
             var lines = NormalizedLines(GetEditorText());
             var (funcStart, funcEnd) = FindFunctionSection(lines);
-            if (funcStart < 0) { MessageBox.Show("No [functions] section found.", "Remove Dupes", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+            if (funcStart < 0) { MessageBox.Show("No functions table found ([entrypoint.functions] or [functions]).", "Remove Dupes", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
 
             var seen     = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var newLines = new List<string>(lines.Count);
@@ -1444,7 +1484,7 @@ namespace ReXGlue_GUI
         {
             var lines = NormalizedLines(GetEditorText());
             var (funcStart, funcEnd) = FindFunctionSection(lines);
-            if (funcStart < 0) { MessageBox.Show("No [functions] section found.", "Clear Values", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+            if (funcStart < 0) { MessageBox.Show("No functions table found ([entrypoint.functions] or [functions]).", "Clear Values", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
 
             var newLines = new List<string>(lines.Count);
             int cleared  = 0;
@@ -2152,15 +2192,7 @@ namespace ReXGlue_GUI
 
             // Build address list with per-entry comments
             var tomlLines = NormalizedLines(GetEditorText());
-            int headerIdx = tomlLines.FindIndex(l =>
-                l.Trim().Equals("[functions]", StringComparison.OrdinalIgnoreCase));
-            if (headerIdx < 0)
-            {
-                int headerInsertPos = IndexAfterLongjmpLine(tomlLines);
-                tomlLines.Insert(headerInsertPos, string.Empty);
-                tomlLines.Insert(headerInsertPos + 1, "[functions]");
-                headerIdx = headerInsertPos + 1;
-            }
+            int headerIdx = ManifestToml.EnsureFunctionsHeader(tomlLines);
 
             // Inject each candidate with its index comment
             var (_, funcEnd) = FindFunctionSection(tomlLines);

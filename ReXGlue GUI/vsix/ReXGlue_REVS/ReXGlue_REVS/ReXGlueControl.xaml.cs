@@ -170,7 +170,8 @@ namespace ReXGlue_REVS
                 para.Inlines.Add(new Run(line) { Foreground = ColSection });
                 return;
             }
-            bool inFunctions = string.Equals(currentSection, "[functions]", StringComparison.OrdinalIgnoreCase);
+            bool inFunctions = string.Equals(currentSection, "[functions]", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(currentSection, "[entrypoint.functions]", StringComparison.OrdinalIgnoreCase);
             if (inFunctions)
             {
                 var fm = RxFunctionAddrLine.Match(line);
@@ -566,7 +567,7 @@ namespace ReXGlue_REVS
             await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
             textTomlPath.Text = string.IsNullOrWhiteSpace(path) ? "Not set" : path;
             textTomlPath.Foreground = string.IsNullOrWhiteSpace(path) ? System.Windows.Media.Brushes.Gray : System.Windows.Media.Brushes.LightGray;
-            textFunctionCount.Text = "[functions]: " + (path != null && path.Length > 0 ? count.ToString() : "—");
+            textFunctionCount.Text = "Functions: " +(path != null && path.Length > 0 ? count.ToString() : "—");
             buttonToggleAuto.Content = "Auto Cycle: " + (auto ? "On" : "Off");
             bool hasPath = !string.IsNullOrWhiteSpace(path);
             buttonReload.IsEnabled = hasPath;
@@ -670,8 +671,8 @@ namespace ReXGlue_REVS
                 if (!string.IsNullOrWhiteSpace(path))
                 {
                     var o = Commands.CurrentCodegenOptions;
-                    string extra = (o.Force ? " --force" : "") + (o.EnableExceptionHandlers ? " --enable_exception_handlers" : "")
-                        + (!string.IsNullOrWhiteSpace(o.LogLevel) ? " --log_level " + o.LogLevel : "");
+                    string extra = o.BuildCodegenArgumentSuffix()
+                        + (o.EnableExceptionHandlers ? "\n  Manifest: [entrypoint] generate_exception_handlers = true" : "");
                     await Commands.WriteOutputAsync("[ReXGlue] [Run Code Generation]\n  Config:  " + path + "\n  Command: rexglue codegen \"" + path + "\"" + extra);
                 }
                 await Commands.DoFetchOnceAsync();
@@ -716,19 +717,24 @@ namespace ReXGlue_REVS
         private void ButtonWriteFunctions_Click(object sender, RoutedEventArgs e)
         {
             string text = GetTomlEditorText();
-            if (text.IndexOf("[functions]", StringComparison.OrdinalIgnoreCase) >= 0) { ThreadHelper.JoinableTaskFactory.RunAsync(async () => await Commands.WriteOutputAsync("[ReXGlue] [functions] section already exists.")); return; }
             var lines = TomlFunctions.NormalizedLines(text);
-            // Always place after longjmp_address (same as Fetch / codegen address inject), not at caret
+            if (TomlFunctions.FindFunctionsSection(lines).Item1 >= 0) { ThreadHelper.JoinableTaskFactory.RunAsync(async () => await Commands.WriteOutputAsync("[ReXGlue] The functions table already exists.")); return; }
+            // Same placement as Fetch / codegen address inject, not at caret:
+            // [entrypoint.functions] after the [entrypoint] keys in a manifest, else [functions] after longjmp_address.
+            bool manifest = TomlFunctions.IsManifest(lines);
             var result = TomlFunctions.EnsureFunctionsSection(lines);
-            if (result.Item2) { _updatingEditor = true; try { SetTomlEditorText(string.Join("\n", result.Item1)); } finally { _updatingEditor = false; } ThreadHelper.JoinableTaskFactory.RunAsync(async () => await Commands.WriteOutputAsync("[ReXGlue] [Functions] Wrote [functions] after longjmp_address (or at end if missing).")); }
+            if (result.Item2) { _updatingEditor = true; try { SetTomlEditorText(string.Join("\n", result.Item1)); } finally { _updatingEditor = false; } ThreadHelper.JoinableTaskFactory.RunAsync(async () => await Commands.WriteOutputAsync(manifest ? "[ReXGlue] [Functions] Wrote [entrypoint.functions] after the [entrypoint] keys." : "[ReXGlue] [Functions] Wrote [functions] after longjmp_address (or at end if missing).")); }
         }
 
         private void ButtonWriteRexcrt_Click(object sender, RoutedEventArgs e)
         {
-            string text = GetTomlEditorText();
-            if (text.IndexOf("[rexcrt]", StringComparison.OrdinalIgnoreCase) >= 0) { ThreadHelper.JoinableTaskFactory.RunAsync(async () => await Commands.WriteOutputAsync("[ReXGlue] [rexcrt] section already present.")); return; }
-            ApplyTomlTransform(lines => TomlFunctions.EnsureRexcrtSection(lines));
-            ThreadHelper.JoinableTaskFactory.RunAsync(async () => await Commands.WriteOutputAsync("[ReXGlue] Wrote [rexcrt] header at end."));
+            var lines = TomlFunctions.NormalizedLines(GetTomlEditorText());
+            bool legacy = TomlFunctions.HasLegacyRexcrt(lines);
+            var result = TomlFunctions.EnsureShimSection(lines);
+            if (result.Item2) { _updatingEditor = true; try { SetTomlEditorText(string.Join("\n", result.Item1)); } finally { _updatingEditor = false; } }
+            string msg = result.Item2 ? "[ReXGlue] Wrote [shim] header at end (entries: ROUTINE = 0xADDRESS; see `rexglue list shim`)." : "[ReXGlue] [shim] section already present.";
+            if (legacy) msg += "\n[ReXGlue] Warning: [rexcrt] is no longer supported (SDK 0.12+); move its entries to [shim] and remove [rexcrt], or codegen will fail to load the manifest.";
+            ThreadHelper.JoinableTaskFactory.RunAsync(async () => await Commands.WriteOutputAsync(msg));
         }
 
         private async void ButtonAddAddr_Click(object sender, RoutedEventArgs e)

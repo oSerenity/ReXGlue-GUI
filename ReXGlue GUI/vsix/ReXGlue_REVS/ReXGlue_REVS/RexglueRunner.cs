@@ -13,13 +13,17 @@ namespace ReXGlue_REVS
         public bool EnableExceptionHandlers { get; set; }
         public string LogLevel { get; set; }
 
+        /// <summary>
+        /// Options for rexglue codegen (SDK 0.12+). --force and --log-level are global options.
+        /// Exception handlers are a manifest key now (generate_exception_handlers), not a CLI flag;
+        /// RunCodegenAsync writes that key into [entrypoint] when EnableExceptionHandlers is set.
+        /// </summary>
         internal string BuildCodegenArgumentSuffix()
         {
             string s = "";
             if (Force) s += " --force";
-            if (EnableExceptionHandlers) s += " --enable_exception_handlers";
             if (!string.IsNullOrWhiteSpace(LogLevel))
-                s += " --log_level \"" + LogLevel.Trim().Replace("\"", "") + "\"";
+                s += " --log-level \"" + LogLevel.Trim().Replace("\"", "") + "\"";
             return s;
         }
     }
@@ -135,6 +139,20 @@ namespace ReXGlue_REVS
         {
             opts = opts ?? new CodegenOptions();
             string workDir = Path.GetDirectoryName(tomlPath) ?? "";
+            if (opts.EnableExceptionHandlers)
+            {
+                try
+                {
+                    var lines = TomlFunctions.NormalizedLines(File.ReadAllText(tomlPath));
+                    var r = TomlFunctions.SetEntrypointBool(lines, "generate_exception_handlers", true);
+                    if (r.Item2)
+                    {
+                        File.WriteAllText(tomlPath, string.Join(Environment.NewLine, r.Item1));
+                        await Commands.WriteOutputAsync("[ReXGlue] Set generate_exception_handlers = true in [entrypoint].");
+                    }
+                }
+                catch (Exception ex) { await Commands.WriteOutputAsync("[ReXGlue] Could not set generate_exception_handlers: " + ex.Message); }
+            }
             string args = "codegen \"" + Q(tomlPath) + "\"" + opts.BuildCodegenArgumentSuffix();
             string exe = ResolveRexglueExe();
             string echo = (IsFullPath(exe) ? "\"" + exe + "\" " : "rexglue ") + args;
@@ -143,27 +161,33 @@ namespace ReXGlue_REVS
             return exit;
         }
 
-        public static async Task<bool> RunInitAsync(string rootFolder, string appName)
+        /// <summary>
+        /// rexglue init (SDK 0.12+): --project-name NAME --xex-path PATH --project-root PATH [--scan-dll].
+        /// The project is created in rootFolder\projectName. The XEX folder is the game root unless gameRoot is given.
+        /// </summary>
+        public static async Task<bool> RunInitAsync(string rootFolder, string projectName, string xexPath, string gameRoot = null, bool scanDll = false)
         {
-            if (string.IsNullOrWhiteSpace(rootFolder) || string.IsNullOrWhiteSpace(appName))
+            if (string.IsNullOrWhiteSpace(rootFolder) || string.IsNullOrWhiteSpace(projectName) || string.IsNullOrWhiteSpace(xexPath))
                 return false;
-            string fullPath = Path.Combine(rootFolder, appName);
+            string fullPath = Path.Combine(rootFolder, projectName);
             try { Directory.CreateDirectory(fullPath); } catch { }
 
-            string args = "init --app_name \"" + Q(appName) + "\" --app_root \"" + Q(fullPath) + "\"";
+            string args = "init --project-name \"" + Q(projectName) + "\" --xex-path \"" + Q(xexPath) + "\" --project-root \"" + Q(fullPath) + "\"";
+            if (!string.IsNullOrWhiteSpace(gameRoot)) args += " --game-root \"" + Q(gameRoot) + "\"";
+            if (scanDll) args += " --scan-dll";
             string exe = ResolveRexglueExe();
             string echo = "[Initialize Project]\n  Command: " + (IsFullPath(exe) ? "\"" + exe + "\" " : "rexglue ") + args;
-            int exit = await RunRexglueAsync(rootFolder, args, echo);
+            int exit = await RunRexglueAsync(fullPath, args, echo);
 
             await Commands.WriteOutputAsync("[Initialize Project] ExitCode: " + exit);
-            try { Directory.CreateDirectory(Path.Combine(fullPath, "assets")); } catch { }
 
             if (exit == 0)
             {
                 try
                 {
-                    WriteLaunchVsJson(fullPath, appName);
-                    await Commands.WriteOutputAsync("[Initialize Project] Created .vs/launch.vs.json for " + AppNameToExeName(appName));
+                    string root = string.IsNullOrWhiteSpace(gameRoot) ? Path.GetDirectoryName(Path.GetFullPath(xexPath)) : Path.GetFullPath(gameRoot);
+                    WriteLaunchVsJson(fullPath, projectName, root);
+                    await Commands.WriteOutputAsync("[Initialize Project] Created .vs/launch.vs.json for " + ProjectNameToExeName(projectName));
                 }
                 catch (Exception ex) { await Commands.WriteOutputAsync("[Launch config] " + ex.Message); }
             }
@@ -171,22 +195,19 @@ namespace ReXGlue_REVS
             return exit == 0;
         }
 
-        private static string AppNameToExeName(string appName)
+        /// <summary>The CMake target and executable keep the project name as typed (SDK 0.12+ init template).</summary>
+        private static string ProjectNameToExeName(string projectName)
         {
-            if (string.IsNullOrWhiteSpace(appName)) return "app.exe";
-            var sb = new System.Text.StringBuilder(appName.Trim().ToLowerInvariant());
-            for (int i = 0; i < sb.Length; i++)
-                if (sb[i] == ' ' || sb[i] == '-') sb[i] = '_';
-            if (sb.Length == 0) return "app.exe";
-            return sb.ToString().TrimEnd('_') + ".exe";
+            if (string.IsNullOrWhiteSpace(projectName)) return "app.exe";
+            return projectName.Trim() + ".exe";
         }
 
-        private static void WriteLaunchVsJson(string projectRoot, string appName)
+        private static void WriteLaunchVsJson(string projectRoot, string projectName, string gameRoot)
         {
             string vsDir = Path.Combine(projectRoot, ".vs");
             Directory.CreateDirectory(vsDir);
-            string exeName = AppNameToExeName(appName);
-            string assetsPathEscaped = Path.Combine(projectRoot, "assets").Replace("\\", "\\\\");
+            string exeName = ProjectNameToExeName(projectName);
+            string gameRootEscaped = (gameRoot ?? Path.Combine(projectRoot, "assets")).Replace("\\", "\\\\").Replace("\"", "");
             string json =
                 "{\n" +
                 "  \"version\": \"0.2.1\",\n" +
@@ -198,31 +219,15 @@ namespace ReXGlue_REVS
                 "      \"projectTarget\": \"" + exeName + "\",\n" +
                 "      \"name\": \"" + exeName + "\",\n" +
                 "      \"args\": [\n" +
-                "        \"" + assetsPathEscaped + "\",\n" +
-                "        \"--enable_console=true\",\n" +
-                "        \"--log_level=debug\",\n" +
-                "        \"--vsync=false\",\n" +
-                "        \"--log_file=logs/debug.log\"\n" +
+                "        \"--title.game_root=" + gameRootEscaped + "\",\n" +
+                "        \"--log.level=debug\",\n" +
+                "        \"--gpu.vsync=false\",\n" +
+                "        \"--log.file_name=debug.log\"\n" +
                 "      ]\n" +
                 "    }\n" +
                 "  ]\n" +
                 "}\n";
             File.WriteAllText(Path.Combine(vsDir, "launch.vs.json"), json);
-        }
-
-        public static async Task<int> RunMigrateAsync(string appRoot, bool force)
-        {
-            if (string.IsNullOrWhiteSpace(appRoot) || !Directory.Exists(appRoot))
-            {
-                await Commands.WriteOutputAsync("[ReXGlue] migrate: invalid app root.");
-                return -1;
-            }
-            string args = "migrate --app_root \"" + Q(appRoot) + "\"" + (force ? " --force" : "");
-            string exe = ResolveRexglueExe();
-            string echo = "[Migrate]\n  " + (IsFullPath(exe) ? "\"" + exe + "\" " : "rexglue ") + args;
-            int exit = await RunRexglueAsync(appRoot, args, echo);
-            await Commands.WriteOutputAsync("[Migrate] ExitCode: " + exit);
-            return exit;
         }
     }
 }
