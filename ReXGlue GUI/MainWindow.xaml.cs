@@ -788,17 +788,28 @@ namespace ReXGlue_GUI
                 EnableRaisingEvents = true
             };
 
+            var hints = new ErrorHintWatcher();   // a [hint] line under known SDK messages, once per kind per run
             proc.OutputDataReceived += (_, e) =>
             {
                 if (string.IsNullOrEmpty(e.Data)) return;
                 onLine?.Invoke(e.Data);
-                Dispatcher.Invoke(() => AppendRawLine(e.Data));
+                string hint = hints.Check(e.Data);
+                Dispatcher.Invoke(() =>
+                {
+                    AppendRawLine(e.Data);
+                    if (hint.Length > 0) AppendOutput(hint, OutInfo);
+                });
             };
             proc.ErrorDataReceived += (_, e) =>
             {
                 if (string.IsNullOrEmpty(e.Data)) return;
                 onLine?.Invoke(e.Data);
-                Dispatcher.Invoke(() => AppendRawLine("[ERR] " + e.Data));
+                string hint = hints.Check(e.Data);
+                Dispatcher.Invoke(() =>
+                {
+                    AppendRawLine("[ERR] " + e.Data);
+                    if (hint.Length > 0) AppendOutput(hint, OutInfo);
+                });
             };
 
             proc.Start();
@@ -1408,6 +1419,7 @@ namespace ReXGlue_GUI
             textBreadcrumb.Text = path;
             _isDirty = false;
             SaveLastTomlPath(path);
+            AddRecent(path);
             try   { SetEditorText(File.ReadAllText(path)); }
             catch (Exception ex) { AppendOutput($"[Error loading TOML] {ex.Message}"); }
             UpdateStatusLeft();
@@ -2048,7 +2060,7 @@ namespace ReXGlue_GUI
             "[Added]",   "[Functions",  "[Template", "[Remove",
             "[Clear",    "[Replace",    "[Address",  "[Output",
             "[Error",    "[SDK",        "[Templates","[setjmp]",
-            "[VS Debugger]", "SDK configured"
+            "[VS Debugger]", "SDK configured", "[Prerequisites]", "[Build & Run]"
         };
 
         private void buttonOutputCopyAll_Click(object sender, RoutedEventArgs e)
@@ -2082,7 +2094,15 @@ namespace ReXGlue_GUI
             if (t.StartsWith("[warning]",StringComparison.OrdinalIgnoreCase))  return OutWarn;
             if (t.StartsWith("[ERR]",    StringComparison.OrdinalIgnoreCase) ||
                 t.StartsWith("[error]",  StringComparison.OrdinalIgnoreCase))  return OutErr;
-            if (t.StartsWith("[info]",   StringComparison.OrdinalIgnoreCase))  return OutInfo;
+            if (t.StartsWith("[info]",   StringComparison.OrdinalIgnoreCase) ||
+                t.StartsWith("[hint]",   StringComparison.OrdinalIgnoreCase))  return OutInfo;
+            // CMake, Clang and Ninja output from Build & Run
+            if (t.StartsWith("CMake Error", StringComparison.Ordinal) ||
+                t.StartsWith("FAILED:",     StringComparison.Ordinal) ||
+                t.Contains(": error:",      StringComparison.Ordinal) ||
+                t.Contains(": fatal error:", StringComparison.Ordinal))         return OutErr;
+            if (t.StartsWith("CMake Warning", StringComparison.Ordinal) ||
+                t.Contains(": warning:",    StringComparison.Ordinal))         return OutWarn;
             if (line.Length > 0 && (line[0] == ' ' || line[0] == '\t'))       return OutDim;
             return OutDefault;
         }

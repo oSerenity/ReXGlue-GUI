@@ -121,6 +121,9 @@
             <Button x:Name="buttonFixLoop" Content="Fix Loop: Codegen Until Clean" Click="ButtonFixLoop_Click" Margin="0,4,0,0"
                     Height="28" HorizontalAlignment="Stretch" Background="#3F3F46" Foreground="#CCCCCC" BorderThickness="0" Cursor="Hand"
                     ToolTip="Runs codegen (without --force), adds every function it reports missing to [entrypoint.functions], and runs again until codegen is clean. Stops and explains the errors it can't fix."/>
+            <Button x:Name="buttonPrereq" Content="Check Prerequisites" Click="ButtonPrereq_Click" Margin="0,4,0,0"
+                    Height="28" HorizontalAlignment="Stretch" Background="#3F3F46" Foreground="#CCCCCC" BorderThickness="0" Cursor="Hand"
+                    ToolTip="Checks Visual Studio, Clang 20+, CMake 3.25+, Ninja, git, rexglue and whether CMake can find the SDK install, with a fix for each problem."/>
 
             <!-- Output (in-tool only) -->
             <TextBlock Text="Output" Foreground="#CCCCCC" FontSize="12" Margin="0,12,0,4"/>

@@ -410,7 +410,7 @@ namespace ReXGlue_REVS
             if (t.StartsWith("[ OK ]", StringComparison.OrdinalIgnoreCase) || t.StartsWith("[OK]", StringComparison.OrdinalIgnoreCase)) return OutOk;
             if (t.Contains("[Run Code Generation] Done. ExitCode: 0")) return OutOk;
             if (t.Contains("[Run Code Generation] Done. ExitCode: ")) return OutErr;
-            if (t.StartsWith("[INFO]", StringComparison.OrdinalIgnoreCase) || t.StartsWith("[info]", StringComparison.OrdinalIgnoreCase)) return OutInfo;
+            if (t.StartsWith("[INFO]", StringComparison.OrdinalIgnoreCase) || t.StartsWith("[hint]", StringComparison.OrdinalIgnoreCase)) return OutInfo;
             if (t.StartsWith("[warning]", StringComparison.OrdinalIgnoreCase) || t.StartsWith("[warn]", StringComparison.OrdinalIgnoreCase)) return OutWarn;
             if (t.StartsWith("[ERR]", StringComparison.OrdinalIgnoreCase) || t.StartsWith("[error]", StringComparison.OrdinalIgnoreCase)) return OutErr;
             if (line.Length > 0 && (line[0] == ' ' || line[0] == '\t')) return OutDim;
@@ -695,6 +695,33 @@ namespace ReXGlue_REVS
         // [entrypoint.functions], and runs again until codegen is clean or only errors it can't fix
         // are left. CodegenFixLoop (ReXGlue/CodegenErrorReport.cs, shared with the desktop app)
         // decides what to add and explains why it stops.
+
+        private async void ButtonPrereq_Click(object sender, RoutedEventArgs e)
+        {
+            buttonPrereq.IsEnabled = false;
+            try
+            {
+                await Commands.WriteOutputAsync("[INFO] [Prerequisites] Checking Visual Studio, Clang, CMake, Ninja, git, rexglue and the SDK install...");
+                List<PrereqResult> results = await System.Threading.Tasks.Task.Run(() =>
+                {
+                    string exe = RexglueRunner.ResolveRexglueExe();
+                    if (!System.IO.File.Exists(exe)) exe = PrerequisiteCheck.FindOnPath("rexglue.exe");
+                    return PrerequisiteCheck.Run(exe);
+                });
+                foreach (string line in PrerequisiteCheck.Format(results))
+                    await Commands.WriteOutputAsync(line);
+
+                int missing = results.Count(r => r.Status == PrereqStatus.Missing);
+                int warnings = results.Count(r => r.Status == PrereqStatus.Warning);
+                if (missing == 0 && warnings == 0)
+                    await Commands.WriteOutputAsync("[ OK ] [Prerequisites] Everything is in place.");
+                else
+                    await Commands.WriteOutputAsync((missing > 0 ? "[ERR]" : "[warning]") + " [Prerequisites] " + missing + " missing, " +
+                                                    warnings + " to check. Each problem has a fix line under it.");
+            }
+            catch (Exception ex) { await Commands.WriteOutputAsync("[ERR] [Prerequisites] " + ex.Message); }
+            finally { buttonPrereq.IsEnabled = true; }
+        }
 
         private const string FixLoopButtonText = "Fix Loop: Codegen Until Clean";
         private bool _fixLoopRunning;

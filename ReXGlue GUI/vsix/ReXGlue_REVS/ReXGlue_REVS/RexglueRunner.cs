@@ -5,6 +5,7 @@ using System.IO;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.Win32;
+using ReXGlue.Codegen;
 
 namespace ReXGlue_REVS
 {
@@ -105,17 +106,22 @@ namespace ReXGlue_REVS
                 // so wait for both ends before returning (the captured output must be complete).
                 var outDone = new TaskCompletionSource<bool>();
                 var errDone = new TaskCompletionSource<bool>();
+                // A [hint] line under known SDK messages, once per kind per run. It goes out in the same
+                // write as its line, so it stays under it although the writes are not awaited in order.
+                var hints = new ErrorHintWatcher();
                 proc.OutputDataReceived += (_, e) =>
                 {
                     if (e.Data == null) { outDone.TrySetResult(true); return; }
                     if (capture != null) lock (capture) capture.Add(e.Data);
-                    _ = Task.Run(() => Commands.WriteOutputAsync(e.Data));
+                    string text = WithHint(e.Data, hints.Check(e.Data));
+                    _ = Task.Run(() => Commands.WriteOutputAsync(text));
                 };
                 proc.ErrorDataReceived += (_, e) =>
                 {
                     if (e.Data == null) { errDone.TrySetResult(true); return; }
                     if (capture != null) lock (capture) capture.Add(e.Data);
-                    _ = Task.Run(() => Commands.WriteOutputAsync("[ERR] " + e.Data));
+                    string text = WithHint("[ERR] " + e.Data, hints.Check(e.Data));
+                    _ = Task.Run(() => Commands.WriteOutputAsync(text));
                 };
                 proc.Exited += (_, __) => tcs.TrySetResult(proc.ExitCode);
 
@@ -140,6 +146,9 @@ namespace ReXGlue_REVS
                 return exit;
             }
         }
+
+        private static string WithHint(string line, string hint) =>
+            hint.Length > 0 ? line + "\n" + hint : line;
 
         public static async Task<int> RunCodegenAsync(AsyncPackage package, string tomlPath, CodegenOptions opts = null, ICollection<string> capture = null)
         {
