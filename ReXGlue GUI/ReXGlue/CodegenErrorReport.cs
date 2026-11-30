@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 
@@ -224,6 +225,57 @@ namespace ReXGlue.Codegen
             return keys;
         }
 
+        /// <summary>The files named by a one-line includes = ["a.toml", "b.toml"], as written.</summary>
+        public static List<string> ParseIncludes(IEnumerable<string> lines)
+        {
+            var result = new List<string>();
+            var lineRegex = new Regex(@"^\s*includes\s*=\s*\[(.*)\]");
+            var itemRegex = new Regex(@"""([^""]+)""|'([^']+)'");
+            foreach (string line in lines ?? Enumerable.Empty<string>())
+            {
+                Match m = lineRegex.Match(line ?? "");
+                if (!m.Success) continue;
+                foreach (Match item in itemRegex.Matches(m.Groups[1].Value))
+                    result.Add(item.Groups[1].Success ? item.Groups[1].Value : item.Groups[2].Value);
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Address keys in every file the manifest includes, nested includes too (each resolved from the
+        /// folder of the file that names it, as codegen does). Codegen loads includes first and lets a later
+        /// entry override an earlier one, so a bare "0x... = {}" added to the manifest would replace an
+        /// included entry and its size. The loop treats these keys as already listed.
+        /// </summary>
+        public static HashSet<uint> ReadIncludedAddressKeys(string manifestPath, IEnumerable<string> manifestLines)
+        {
+            var keys = new HashSet<uint>();
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(manifestPath)) return keys;
+            try { visited.Add(Path.GetFullPath(manifestPath)); } catch (Exception) { }
+            AddIncludedKeys(Path.GetDirectoryName(manifestPath) ?? "", manifestLines, keys, visited, 0);
+            return keys;
+        }
+
+        private static void AddIncludedKeys(string dir, IEnumerable<string> lines, HashSet<uint> keys, HashSet<string> visited, int depth)
+        {
+            if (depth > 8) return;
+            foreach (string include in ParseIncludes(lines))
+            {
+                string path;
+                string[] includeLines;
+                try
+                {
+                    path = Path.GetFullPath(Path.IsPathRooted(include) ? include : Path.Combine(dir, include));
+                    if (!visited.Add(path) || !File.Exists(path)) continue;
+                    includeLines = File.ReadAllLines(path);
+                }
+                catch (Exception) { continue; }
+                keys.UnionWith(ParseAddressKeys(includeLines));
+                AddIncludedKeys(Path.GetDirectoryName(path) ?? "", includeLines, keys, visited, depth + 1);
+            }
+        }
+
         private static uint ParseHex(string hex)
         {
             uint v;
@@ -370,7 +422,7 @@ namespace ReXGlue.Codegen
 
             foreach (MissingFunction m in stuck.Take(MaxListed))
                 step.Say(FixLoopLevel.Error, string.Format(CultureInfo.InvariantCulture,
-                    "  {0} ({1} from {2}) is already in [entrypoint.functions], but codegen still finds it in no function. Look for a \"config\" line about it in the Output (a skipped entry), and check in a disassembler that it is code and not data.",
+                    "  {0} ({1} from {2}) is already listed in the manifest or a file it includes, but codegen still finds it in no function. Look for a \"config\" line about it in the Output (a skipped entry), and check in a disassembler that it is code and not data.",
                     m.Hex, m.Kind, CodegenErrorReport.Hex(m.Site)));
             More(step, stuck.Count);
 

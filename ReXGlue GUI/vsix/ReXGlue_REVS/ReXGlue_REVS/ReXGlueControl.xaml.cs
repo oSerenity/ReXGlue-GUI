@@ -754,6 +754,7 @@ namespace ReXGlue_REVS
                     var keys = section.Item1 < 0
                         ? new HashSet<uint>()
                         : CodegenErrorReport.ParseAddressKeys(tomlLines.Skip(section.Item1 + 1).Take(section.Item2 - section.Item1 - 1));
+                    keys.UnionWith(CodegenErrorReport.ReadIncludedAddressKeys(path, tomlLines));
                     FixLoopStep step = loop.Next(exit, CodegenErrorReport.Parse(lines), keys);
                     foreach (FixLoopMessage m in step.Messages)
                         await Commands.WriteOutputAsync(FixLoopTag(m.Level) + " [Fix Loop] " + m.Text);

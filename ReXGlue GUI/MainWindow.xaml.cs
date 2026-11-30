@@ -1744,7 +1744,10 @@ namespace ReXGlue_GUI
                     AppendOutput($"[Fix Loop] Run {loop.Round + 1} done. ExitCode: {exitCode}", exitCode == 0 ? OutOk : OutWarn);
 
                     var tomlLines = NormalizedLines(GetEditorText());
-                    FixLoopStep step = loop.Next(exitCode.Value, CodegenErrorReport.Parse(lines), FunctionKeysIn(tomlLines));
+                    var keys = FunctionKeysIn(tomlLines);
+                    if (!string.IsNullOrEmpty(_currentTomlPath))
+                        keys.UnionWith(CodegenErrorReport.ReadIncludedAddressKeys(_currentTomlPath, tomlLines));
+                    FixLoopStep step = loop.Next(exitCode.Value, CodegenErrorReport.Parse(lines), keys);
                     foreach (FixLoopMessage msg in step.Messages)
                         AppendOutput("[Fix Loop] " + msg.Text, FixLoopColor(msg.Level));
 
