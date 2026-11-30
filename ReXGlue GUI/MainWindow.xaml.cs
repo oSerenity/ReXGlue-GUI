@@ -218,6 +218,61 @@ namespace ReXGlue_GUI
             catch { return null; }
         }
 
+        private const string RexglueExe = "rexglue.exe";
+
+        // SDK 0.12 installs rexglue.exe to <sdk>\out\install\win-amd64\bin; builds before 0.12 left it in out\win-amd64\Release.
+        private static string SdkBinPath(string sdkRoot) => Path.Combine(sdkRoot, "out", "install", "win-amd64", "bin");
+        private static string SdkLegacyReleasePath(string sdkRoot) => Path.Combine(sdkRoot, "out", "win-amd64", "Release");
+
+        /// <summary>Full path to rexglue.exe, or null. Looks on PATH (this process, then the saved user and machine PATH,
+        /// so a change made by SDK Setup works without a restart), then in every install the SDK registered for CMake,
+        /// then in the rexglue-sdk folder under BaseSDKPath or REXSDK.</summary>
+        private string? FindRexglueExe()
+        {
+            var dirs = new List<string>();
+            foreach (string? p in new[]
+                     {
+                         Environment.GetEnvironmentVariable("Path"),
+                         Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User),
+                         Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.Machine)
+                     })
+                if (!string.IsNullOrWhiteSpace(p)) dirs.AddRange(p.Split(';', StringSplitOptions.RemoveEmptyEntries));
+            dirs.AddRange(RegisteredSdkPrefixes().Select(prefix => Path.Combine(prefix, "bin")));
+            foreach (string? b in new[] { GetEnv(BASESDK_ENV), DeriveBaseFromRexsdk(GetEnv(REXSDK_ENV)) })
+            {
+                if (string.IsNullOrWhiteSpace(b)) continue;
+                string sdk = Path.Combine(b, "rexglue-sdk");
+                dirs.Add(SdkBinPath(sdk));
+                dirs.Add(SdkLegacyReleasePath(sdk));
+            }
+            foreach (string d in dirs)
+            {
+                try
+                {
+                    string exe = Path.Combine(Environment.ExpandEnvironmentVariables(d.Trim().Trim('"')), RexglueExe);
+                    if (File.Exists(exe)) return exe;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        /// <summary>Install prefixes from the CMake user package registry. Every SDK install adds one value
+        /// (named by a hash) to HKCU\Software\Kitware\CMake\Packages\rexglue.</summary>
+        private static List<string> RegisteredSdkPrefixes()
+        {
+            var result = new List<string>();
+            try
+            {
+                using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Kitware\CMake\Packages\rexglue");
+                if (key == null) return result;
+                foreach (string name in key.GetValueNames())
+                    if (key.GetValue(name) is string s && !string.IsNullOrWhiteSpace(s)) result.Add(s.Trim());
+            }
+            catch { }
+            return result;
+        }
+
         private string GetEnv(string name) =>
             Environment.GetEnvironmentVariable(name, EnvTarget) ?? string.Empty;
 
@@ -235,7 +290,7 @@ namespace ReXGlue_GUI
             catch { return false; }
         }
 
-        private bool TryAddReleaseToUserPath(string releasePath)
+        private bool TryAddToUserPath(string releasePath)
         {
             try
             {
@@ -421,15 +476,13 @@ namespace ReXGlue_GUI
             string baseSdk = GetEnv(BASESDK_ENV);
             bool rexOk  = !string.IsNullOrWhiteSpace(rexsdk)  && Directory.Exists(rexsdk);
             bool baseOk = !string.IsNullOrWhiteSpace(baseSdk) && Directory.Exists(baseSdk);
-            if (rexOk && baseOk) { panelSdkSetup.Visibility = Visibility.Collapsed; return; }
-            if (!string.IsNullOrWhiteSpace(rexsdk))
-            {
-                string? d = DeriveBaseFromRexsdk(rexsdk);
-                if (!string.IsNullOrWhiteSpace(d)) textBoxSetupBaseFolder.Text = d;
-            }
-            textSdkSetupMessage.Text = rexOk
-                ? "BaseSDKPath is missing. Please confirm your SDK base folder."
-                : "REXSDK is not configured. Select the parent folder that contains 'rexglue-sdk'.";
+            // SDK 0.12 needs no environment variables: a rexglue.exe we can run is enough. The old REXSDK + BaseSDKPath check still passes.
+            if ((rexOk && baseOk) || FindRexglueExe() != null) { panelSdkSetup.Visibility = Visibility.Collapsed; return; }
+            string? d = baseOk ? baseSdk : DeriveBaseFromRexsdk(rexsdk);
+            if (!string.IsNullOrWhiteSpace(d)) textBoxSetupBaseFolder.Text = NormalizePath(d);
+            textSdkSetupMessage.Text =
+                "rexglue.exe was not found on PATH or in a registered SDK install. " +
+                "Select the parent folder that contains 'rexglue-sdk' (SDK 0.12 or newer), or the folder to clone it into.";
             panelSdkSetup.Visibility = Visibility.Visible;
         }
 
@@ -437,14 +490,11 @@ namespace ReXGlue_GUI
         {
             string rexsdk   = GetEnv(REXSDK_ENV);
             string baseSdk  = GetEnv(BASESDK_ENV);
-            string userPath = GetEnv("Path");
             SetStatus(statusRexsdk,  rexsdk,  Directory.Exists(rexsdk));
             SetStatus(statusBaseSdk, baseSdk, Directory.Exists(baseSdk));
-            bool pathOk = userPath.Split(';', StringSplitOptions.RemoveEmptyEntries)
-                .Any(p => p.Contains("rexglue-sdk", StringComparison.OrdinalIgnoreCase)
-                       && p.Contains("Release",     StringComparison.OrdinalIgnoreCase));
-            statusPathEntry.Text  = pathOk ? "● Set" : "● Not set";
-            statusPathEntry.Style = (Style)FindResource(pathOk ? "StatusOk" : "StatusWarn");
+            string? exe = FindRexglueExe();
+            statusPathEntry.Text  = exe != null ? $"● {exe}" : "● Not found";
+            statusPathEntry.Style = (Style)FindResource(exe != null ? "StatusOk" : "StatusWarn");
         }
 
         private void SetStatus(TextBlock tb, string value, bool exists)
@@ -460,7 +510,7 @@ namespace ReXGlue_GUI
             textBoxSetupPreviewRexsdk.Text = string.IsNullOrWhiteSpace(b) ? string.Empty
                 : Path.Combine(b, "rexglue-sdk", "out", "install", "win-amd64");
             textBoxSetupPreviewPath.Text = string.IsNullOrWhiteSpace(b) ? string.Empty
-                : Path.Combine(b, "rexglue-sdk", "out", "win-amd64", "Release");
+                : SdkBinPath(Path.Combine(b, "rexglue-sdk"));
         }
 
         private void buttonSetupBrowse_Click(object sender, RoutedEventArgs e)
@@ -480,7 +530,7 @@ namespace ReXGlue_GUI
                 if (MessageBox.Show(
                     $"'rexglue-sdk' not found inside:\n{baseFolder}\n\n" +
                     "Would you like to clone the SDK from GitHub into this folder now?\n\n" +
-                    "Command:\n  git clone https://github.com/rexglue/rexglue-sdk",
+                    "Command:\n  git clone --recursive https://github.com/rexglue/rexglue-sdk",
                     "Clone SDK from GitHub?", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                     return;
 
@@ -490,7 +540,7 @@ namespace ReXGlue_GUI
                     var proc = Process.Start(new ProcessStartInfo
                     {
                         FileName               = "git",
-                        Arguments              = "clone https://github.com/rexglue/rexglue-sdk",
+                        Arguments              = "clone --recursive https://github.com/rexglue/rexglue-sdk",
                         WorkingDirectory       = baseFolder,
                         UseShellExecute        = false,
                         RedirectStandardOutput = true,
@@ -533,19 +583,34 @@ namespace ReXGlue_GUI
             }
 
             string rexsdkValue = Path.Combine(sdkRoot, "out", "install", "win-amd64");
-            string releasePath = Path.Combine(sdkRoot, "out", "win-amd64", "Release");
+            string binPath     = SdkBinPath(sdkRoot);
+            string legacyPath  = SdkLegacyReleasePath(sdkRoot);
+            // An SDK built before 0.12 has rexglue.exe only in out\win-amd64\Release; use that folder until it is rebuilt.
+            string pathEntry   = !File.Exists(Path.Combine(binPath, RexglueExe)) && File.Exists(Path.Combine(legacyPath, RexglueExe))
+                ? legacyPath : binPath;
 
             if (!TrySetEnvWithConfirmation(REXSDK_ENV,  rexsdkValue)) return;
-            if (!Directory.Exists(rexsdkValue))
-                AppendOutput($"[SDK Setup] Note: {rexsdkValue} does not exist yet. Build and install rexglue-sdk so REXSDK points at real files.");
             if (!TrySetEnvWithConfirmation(BASESDK_ENV, baseFolder))  return;
-            if (!TryAddReleaseToUserPath(releasePath))
+            if (!TryAddToUserPath(pathEntry))
             { MessageBox.Show("Failed to update user Path.", "Error", MessageBoxButton.OK, MessageBoxImage.Error); return; }
 
             RefreshStatusIndicators();
             panelSdkSetup.Visibility = Visibility.Collapsed;
             PopulateNewProjectRoot();
-            AppendOutput($"SDK configured:\n  REXSDK      = {rexsdkValue}\n  BaseSDKPath = {baseFolder}\n  Path        = {releasePath}");
+            AppendOutput($"SDK configured:\n  REXSDK      = {rexsdkValue}\n  BaseSDKPath = {baseFolder}\n  Path        = {pathEntry}");
+
+            if (!File.Exists(Path.Combine(pathEntry, RexglueExe)))
+            {
+                AppendOutput("[SDK Setup] rexglue.exe is not built yet. In a Developer PowerShell for VS, run:\n" +
+                             $"  cd \"{sdkRoot}\"\n" +
+                             "  git submodule update --init --recursive\n" +
+                             "  cmake --preset win-amd64\n" +
+                             "  cmake --build out/build/win-amd64 --target install\n" +
+                             "Then press Refresh. The install also registers the SDK for CMake, so new projects find it.", OutErr);
+                MessageBox.Show("The SDK folder is set up, but rexglue.exe is not built yet.\n\n" +
+                                "The build commands are in the Output tab. Press Refresh when the build is done.",
+                    "Build the SDK", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
         }
 
         private void buttonSetupCancel_Click(object sender, RoutedEventArgs e)
@@ -711,7 +776,7 @@ namespace ReXGlue_GUI
             {
                 StartInfo = new ProcessStartInfo
                 {
-                    FileName               = "rexglue",
+                    FileName               = FindRexglueExe() ?? "rexglue",
                     Arguments              = args,
                     WorkingDirectory       = workDir,
                     UseShellExecute        = false,
@@ -742,7 +807,9 @@ namespace ReXGlue_GUI
         }
 
         private void ShowProcessError(string tag) =>
-            MessageBox.Show("Failed to start 'rexglue'. Ensure it is installed and on PATH.", tag, MessageBoxButton.OK, MessageBoxImage.Error);
+            MessageBox.Show("Could not find or start rexglue.exe.\n\n" +
+                            "Build and install ReXGlue SDK 0.12 or newer, then press Refresh, or add its bin folder " +
+                            "(rexglue-sdk\\out\\install\\win-amd64\\bin) to PATH.", tag, MessageBoxButton.OK, MessageBoxImage.Error);
 
         // ── FUNCTIONS SECTION HELPERS ─────────────────────────────────────
 
@@ -1567,7 +1634,8 @@ namespace ReXGlue_GUI
             if (!string.IsNullOrWhiteSpace(_currentTomlPath) && File.Exists(_currentTomlPath))
                 buttonSave_Click(sender, e);
 
-            if (!Require(GetEnv(REXSDK_ENV), "REXSDK is not set. Run SDK Setup first.", "Not Configured")) return;
+            if (FindRexglueExe() == null)
+            { ShowProcessError("Code Generation"); return; }
             if (string.IsNullOrWhiteSpace(_currentTomlPath) || !File.Exists(_currentTomlPath))
             { MessageBox.Show("No TOML config file loaded. Load a file in the Code Gen tab first.", "No Config", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
 

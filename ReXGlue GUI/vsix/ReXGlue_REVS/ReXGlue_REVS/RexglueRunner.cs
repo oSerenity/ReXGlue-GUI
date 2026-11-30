@@ -40,17 +40,11 @@ namespace ReXGlue_REVS
                 {
                     if (key != null)
                     {
-                        string dir = null;
-                        foreach (string name in new[] { "", "Location", "Path", "Directory" })
+                        // Each SDK install adds one value, named by a hash, whose data is the install prefix.
+                        foreach (string name in key.GetValueNames())
                         {
-                            if (key.GetValue(name) is string s && !string.IsNullOrWhiteSpace(s))
-                            {
-                                dir = s.Trim();
-                                break;
-                            }
-                        }
-                        if (!string.IsNullOrEmpty(dir))
-                        {
+                            if (!(key.GetValue(name) is string s) || string.IsNullOrWhiteSpace(s)) continue;
+                            string dir = s.Trim();
                             string exe = dir.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? dir : Path.Combine(dir, "rexglue.exe");
                             if (File.Exists(exe)) return exe;
                             string binExe = Path.Combine(dir, "bin", "rexglue.exe");

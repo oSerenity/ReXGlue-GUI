@@ -963,7 +963,7 @@
                                                Style="{StaticResource StatusWarn}"/>
                                 </DockPanel>
                                 <DockPanel Margin="0,0,0,6">
-                                    <TextBlock DockPanel.Dock="Left" Text="Path entry"
+                                    <TextBlock DockPanel.Dock="Left" Text="rexglue.exe"
                                                Foreground="#888888" FontFamily="Segoe UI"
                                                FontSize="12" Width="110"/>
                                     <TextBlock x:Name="statusPathEntry" Text="● Not set"
@@ -1005,7 +1005,7 @@
                                  VerticalContentAlignment="Center"
                                  Margin="0,0,0,8"/>
 
-                        <TextBlock Text="Path entry will be added:"
+                        <TextBlock Text="Added to your user PATH (where SDK 0.12 installs rexglue.exe):"
                                    Foreground="#888888" FontSize="11" FontFamily="Segoe UI" Margin="0,0,0,4"/>
                         <TextBox x:Name="textBoxSetupPreviewPath"
                                  Background="#141414" Foreground="#666666"
