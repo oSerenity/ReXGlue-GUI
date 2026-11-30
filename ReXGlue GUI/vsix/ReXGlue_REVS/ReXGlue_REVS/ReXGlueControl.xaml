@@ -118,6 +118,9 @@
             <Button x:Name="buttonRunCodeGen" Content="Run Code Generation" Click="ButtonRunCodeGen_Click" Margin="0,8,0,0"
                     Height="42" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
                     Background="#2D2D30" Foreground="#A0A0A0" BorderThickness="0" Cursor="Hand" FontSize="13" FontFamily="Segoe UI"/>
+            <Button x:Name="buttonFixLoop" Content="Fix Loop: Codegen Until Clean" Click="ButtonFixLoop_Click" Margin="0,4,0,0"
+                    Height="28" HorizontalAlignment="Stretch" Background="#3F3F46" Foreground="#CCCCCC" BorderThickness="0" Cursor="Hand"
+                    ToolTip="Runs codegen (without --force), adds every function it reports missing to [entrypoint.functions], and runs again until codegen is clean. Stops and explains the errors it can't fix."/>
 
             <!-- Output (in-tool only) -->
             <TextBlock Text="Output" Foreground="#CCCCCC" FontSize="12" Margin="0,12,0,4"/>

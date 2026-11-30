@@ -827,10 +827,22 @@
                     </Grid>
                 </Border>
 
-                <!-- Run Code Generation button -->
-                <Button Grid.Row="12" Content="Run Code Generation"
-                        Style="{StaticResource RunBtn}"
-                        Click="buttonRunCodeGen_Click"/>
+                <!-- Run Code Generation and Fix Loop buttons -->
+                <Grid Grid.Row="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="1"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="buttonRunCodeGen" Grid.Column="0" Content="Run Code Generation"
+                            Style="{StaticResource RunBtn}"
+                            Click="buttonRunCodeGen_Click"/>
+                    <Border Grid.Column="1" Background="#3A3A3A"/>
+                    <Button x:Name="buttonFixLoop" Grid.Column="2" Content="Fix Loop: Codegen Until Clean"
+                            Style="{StaticResource RunBtn}"
+                            ToolTip="Runs codegen (without --force), adds every function it reports missing to [entrypoint.functions], and runs again until codegen is clean. Stops and explains the errors it can't fix."
+                            Click="buttonFixLoop_Click"/>
+                </Grid>
             </Grid>
 
             <!-- ─── ADDRESS PARSER ─── -->

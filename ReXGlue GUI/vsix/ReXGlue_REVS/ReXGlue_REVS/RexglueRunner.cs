@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
@@ -78,8 +79,9 @@ namespace ReXGlue_REVS
 
         private static string Q(string path) => (path ?? "").Replace("\"", "\\\"");
 
-        /// <summary>Runs rexglue with given argument string (e.g. codegen "x.toml" --force).</summary>
-        private static async Task<int> RunRexglueAsync(string workingDirectory, string rexglueArgs, string userVisibleCommandLine)
+        /// <summary>Runs rexglue with given argument string (e.g. codegen "x.toml" --force).
+        /// When capture is given, every output line (stdout and stderr) is also added to it.</summary>
+        private static async Task<int> RunRexglueAsync(string workingDirectory, string rexglueArgs, string userVisibleCommandLine, ICollection<string> capture = null)
         {
             string exe = ResolveRexglueExe();
             bool direct = IsFullPath(exe);
@@ -99,13 +101,21 @@ namespace ReXGlue_REVS
             using (var proc = new Process { StartInfo = psi, EnableRaisingEvents = true })
             {
                 var tcs = new TaskCompletionSource<int>();
+                // A null line marks the end of a stream. Exited can fire before the last lines arrive,
+                // so wait for both ends before returning (the captured output must be complete).
+                var outDone = new TaskCompletionSource<bool>();
+                var errDone = new TaskCompletionSource<bool>();
                 proc.OutputDataReceived += (_, e) =>
                 {
-                    if (e.Data != null) _ = Task.Run(() => Commands.WriteOutputAsync(e.Data));
+                    if (e.Data == null) { outDone.TrySetResult(true); return; }
+                    if (capture != null) lock (capture) capture.Add(e.Data);
+                    _ = Task.Run(() => Commands.WriteOutputAsync(e.Data));
                 };
                 proc.ErrorDataReceived += (_, e) =>
                 {
-                    if (e.Data != null) _ = Task.Run(() => Commands.WriteOutputAsync("[ERR] " + e.Data));
+                    if (e.Data == null) { errDone.TrySetResult(true); return; }
+                    if (capture != null) lock (capture) capture.Add(e.Data);
+                    _ = Task.Run(() => Commands.WriteOutputAsync("[ERR] " + e.Data));
                 };
                 proc.Exited += (_, __) => tcs.TrySetResult(proc.ExitCode);
 
@@ -125,11 +135,13 @@ namespace ReXGlue_REVS
 
                 proc.BeginOutputReadLine();
                 proc.BeginErrorReadLine();
-                return await tcs.Task.ConfigureAwait(false);
+                int exit = await tcs.Task.ConfigureAwait(false);
+                await Task.WhenAny(Task.WhenAll(outDone.Task, errDone.Task), Task.Delay(5000)).ConfigureAwait(false);
+                return exit;
             }
         }
 
-        public static async Task<int> RunCodegenAsync(AsyncPackage package, string tomlPath, CodegenOptions opts = null)
+        public static async Task<int> RunCodegenAsync(AsyncPackage package, string tomlPath, CodegenOptions opts = null, ICollection<string> capture = null)
         {
             opts = opts ?? new CodegenOptions();
             string workDir = Path.GetDirectoryName(tomlPath) ?? "";
@@ -150,7 +162,7 @@ namespace ReXGlue_REVS
             string args = "codegen \"" + Q(tomlPath) + "\"" + opts.BuildCodegenArgumentSuffix();
             string exe = ResolveRexglueExe();
             string echo = (IsFullPath(exe) ? "\"" + exe + "\" " : "rexglue ") + args;
-            int exit = await RunRexglueAsync(workDir, args, "[ReXGlue] " + echo);
+            int exit = await RunRexglueAsync(workDir, args, "[ReXGlue] " + echo, capture);
             await Commands.WriteOutputAsync(string.Format("[{0:HH:mm:ss}] [Run Code Generation] Done. ExitCode: {1}", DateTime.Now, exit));
             return exit;
         }

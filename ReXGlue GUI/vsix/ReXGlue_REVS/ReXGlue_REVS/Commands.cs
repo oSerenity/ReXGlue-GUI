@@ -425,6 +425,12 @@ namespace ReXGlue_REVS
             catch { return null; }
         }
 
+        /// <summary>Runs codegen once and adds its output lines to capture (used by the fix loop).</summary>
+        internal static Task<int> RunCodegenCapturedAsync(string tomlPath, CodegenOptions opts, ICollection<string> capture)
+        {
+            return RexglueRunner.RunCodegenAsync(_package, tomlPath, opts, capture);
+        }
+
         internal static async Task<bool> SaveTomlContentAsync(string content)
         {
             if (_package == null) return false;

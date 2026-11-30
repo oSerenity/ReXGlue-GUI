@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
 using Microsoft.VisualStudio.Shell;
+using ReXGlue.Codegen;
 
 namespace ReXGlue_REVS
 {
@@ -440,7 +441,7 @@ namespace ReXGlue_REVS
                     richTextBoxOutput.ScrollToEnd();
                     AutoParseAddressesFromOutput(message);
                     // When codegen completes successfully, ask if user wants to debug and turn on Auto
-                    if (!_promptedForDebugAfterCodegen && message.IndexOf("Done. ExitCode: 0", StringComparison.OrdinalIgnoreCase) >= 0)
+                    if (!_fixLoopQuiet && !_promptedForDebugAfterCodegen && message.IndexOf("Done. ExitCode: 0", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
                         _promptedForDebugAfterCodegen = true;
                         ThreadHelper.JoinableTaskFactory.RunAsync(async () =>
@@ -486,6 +487,7 @@ namespace ReXGlue_REVS
         private void AutoParseAddressesFromOutput(string newOutput)
         {
             if (string.IsNullOrWhiteSpace(newOutput) || richTextBoxToml == null) return;
+            if (_fixLoopQuiet) return;   // the fix loop adds these itself, and skips millicode and "no CallEdge" lines
             string parsed = AddressParserHelper.Parse(newOutput);
             if (string.IsNullOrWhiteSpace(parsed)) return;
             var addresses = new System.Collections.Generic.List<string>();
@@ -661,8 +663,10 @@ namespace ReXGlue_REVS
 
         private async void ButtonRunCodeGen_Click(object sender, RoutedEventArgs e)
         {
+            if (_fixLoopRunning) return;
             _promptedForDebugAfterCodegen = false;
             buttonRunCodeGen.IsEnabled = false;
+            buttonFixLoop.IsEnabled = false;
             try
             {
                 PushCodegenOptionsFromUi();
@@ -679,7 +683,124 @@ namespace ReXGlue_REVS
                 // Reload so the editor matches the on-disk TOML (saved edits + any fetch-injected addresses)
                 await RefreshAsync(reloadEditor: true, resetNewAddressHighlights: false);
             }
-            finally { buttonRunCodeGen.IsEnabled = true; }
+            finally
+            {
+                buttonRunCodeGen.IsEnabled = true;
+                buttonFixLoop.IsEnabled = true;
+            }
+        }
+
+        // ── Fix Loop ──────────────────────────────────────────────────────
+        // Runs codegen without --force, adds the function starts it reports missing to
+        // [entrypoint.functions], and runs again until codegen is clean or only errors it can't fix
+        // are left. CodegenFixLoop (ReXGlue/CodegenErrorReport.cs, shared with the desktop app)
+        // decides what to add and explains why it stops.
+
+        private const string FixLoopButtonText = "Fix Loop: Codegen Until Clean";
+        private bool _fixLoopRunning;
+        private bool _fixLoopStopRequested;
+        private bool _fixLoopQuiet;   // no output auto-parse or debug prompt while the loop's output is shown
+
+        private async void ButtonFixLoop_Click(object sender, RoutedEventArgs e)
+        {
+            if (_fixLoopRunning)
+            {
+                _fixLoopStopRequested = true;
+                buttonFixLoop.Content = "Stopping after this run...";
+                buttonFixLoop.IsEnabled = false;
+                return;
+            }
+
+            _fixLoopRunning = true;
+            _fixLoopStopRequested = false;
+            _fixLoopQuiet = true;
+            buttonFixLoop.Content = "■ Stop Fix Loop";
+            buttonRunCodeGen.IsEnabled = false;
+            try
+            {
+                PushCodegenOptionsFromUi();
+                await Commands.SaveTomlContentAsync(GetTomlEditorText());
+                string path = await Commands.GetTomlPathAsync();
+                if (string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path))
+                {
+                    await Commands.WriteOutputAsync("[ERR] [Fix Loop] No manifest is set. Choose the *_manifest.toml first.");
+                    return;
+                }
+                if (Commands.GetAutoEnabled())
+                {
+                    // Auto Cycle runs codegen itself after a debug break; two runs would write the same files.
+                    await Commands.WriteOutputAsync("[warning] [Fix Loop] Auto Cycle is on. Turn it off first, so a debug break can't run codegen while the loop does.");
+                    return;
+                }
+
+                // Same log level and exception handler setting as Run Code Generation, but never --force:
+                // --force turns the validation errors the loop reads into a warning.
+                var ui = Commands.CurrentCodegenOptions;
+                var opts = new CodegenOptions { Force = false, EnableExceptionHandlers = ui.EnableExceptionHandlers, LogLevel = ui.LogLevel };
+                var loop = new CodegenFixLoop();
+                await Commands.WriteOutputAsync("[INFO] [Fix Loop] Config: " + path);
+                await Commands.WriteOutputAsync("[INFO] [Fix Loop] Runs codegen without --force, adds the function starts it reports missing to [entrypoint.functions], and runs again until codegen is clean (at most " + loop.MaxRounds + " runs).");
+
+                while (true)
+                {
+                    await Commands.WriteOutputAsync("[INFO] [Fix Loop] Run " + (loop.Round + 1));
+                    var output = new List<string>();
+                    int exit = await Commands.RunCodegenCapturedAsync(path, opts, output);
+                    List<string> lines;
+                    lock (output) lines = new List<string>(output);
+
+                    var tomlLines = TomlFunctions.NormalizedLines(System.IO.File.ReadAllText(path));
+                    var section = TomlFunctions.FindFunctionsSection(tomlLines);
+                    var keys = section.Item1 < 0
+                        ? new HashSet<uint>()
+                        : CodegenErrorReport.ParseAddressKeys(tomlLines.Skip(section.Item1 + 1).Take(section.Item2 - section.Item1 - 1));
+                    FixLoopStep step = loop.Next(exit, CodegenErrorReport.Parse(lines), keys);
+                    foreach (FixLoopMessage m in step.Messages)
+                        await Commands.WriteOutputAsync(FixLoopTag(m.Level) + " [Fix Loop] " + m.Text);
+
+                    if (step.ToAdd.Count > 0)
+                    {
+                        var comments = step.ToAdd.ToDictionary(f => f.Hex, f => f.Comment, StringComparer.OrdinalIgnoreCase);
+                        var res = TomlFunctions.InjectAddresses(tomlLines, step.ToAdd.Select(f => f.Hex),
+                            a => { string c; return comments.TryGetValue(a, out c) ? c : null; });
+                        System.IO.File.WriteAllText(path, string.Join(Environment.NewLine, tomlLines));
+                        RegisterNewAddressesForHighlight(res.Item3);
+                        await RefreshAsync(reloadEditor: true, resetNewAddressHighlights: false);
+                    }
+
+                    if (step.Stop) break;
+                    if (_fixLoopStopRequested)
+                    {
+                        await Commands.WriteOutputAsync("[warning] [Fix Loop] Stopped after run " + loop.Round + ". The " + loop.TotalAdded + " function start(s) added so far are saved. Click Fix Loop to continue.");
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                await Commands.WriteOutputAsync("[ERR] [Fix Loop] " + ex.Message);
+            }
+            finally
+            {
+                _fixLoopRunning = false;
+                _fixLoopStopRequested = false;
+                buttonFixLoop.Content = FixLoopButtonText;
+                buttonFixLoop.IsEnabled = true;
+                buttonRunCodeGen.IsEnabled = true;
+                // Output lines still queued on the dispatcher belong to the loop; let them through first.
+                _ = Dispatcher.BeginInvoke(new Action(() => _fixLoopQuiet = false), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            }
+        }
+
+        private static string FixLoopTag(FixLoopLevel level)
+        {
+            switch (level)
+            {
+                case FixLoopLevel.Success: return "[ OK ]";
+                case FixLoopLevel.Warning: return "[warning]";
+                case FixLoopLevel.Error: return "[ERR]";
+                default: return "[INFO]";
+            }
         }
 
         private async void ButtonToggleAuto_Click(object sender, RoutedEventArgs e)

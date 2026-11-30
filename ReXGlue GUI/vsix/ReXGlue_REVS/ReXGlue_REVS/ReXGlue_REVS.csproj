@@ -52,6 +52,9 @@
     <Compile Include="..\..\..\ReXGlue\DbgBreakReasonHelper.cs">
       <Link>DbgBreakReasonHelper.cs</Link>
     </Compile>
+    <Compile Include="..\..\..\ReXGlue\CodegenErrorReport.cs">
+      <Link>CodegenErrorReport.cs</Link>
+    </Compile>
     <Compile Include="SolutionTomlPathStore.cs" />
     <Compile Include="RexglueRunner.cs" />
     <Compile Include="DebuggerWatchHelper.cs" />

@@ -16,6 +16,7 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using EnvDTE;
 using EnvDTE80;
+using ReXGlue.Codegen;
 using ReXGlue.Debugger;
 using Path = System.IO.Path;
 using Process = System.Diagnostics.Process;
@@ -1472,10 +1473,11 @@ namespace ReXGlue_GUI
             return (start, end);
         }
 
-        // Shared helper: insert addresses into [functions], creating the section if needed.
-        // Returns (inserted, skipped) counts. Does NOT save or switch tabs.
+        // Shared helper: insert addresses into [entrypoint.functions], creating the section if needed.
+        // commentFor gives an optional "# ..." comment per address. Returns (inserted, skipped) counts.
+        // Does NOT save or switch tabs.
         private static (int inserted, int skipped) InjectAddressesIntoFunctions(
-            List<string> tomlLines, IEnumerable<string> addresses, string? comment = null)
+            List<string> tomlLines, IEnumerable<string> addresses, Func<string, string?>? commentFor = null)
         {
             int headerIdx = ManifestToml.EnsureFunctionsHeader(tomlLines);
 
@@ -1494,7 +1496,8 @@ namespace ReXGlue_GUI
             {
                 if (existing.Add(addr))
                 {
-                    string entry = comment != null ? $"{addr} = {{}}  {comment}" : $"{addr} = {{}}";
+                    string? comment = commentFor?.Invoke(addr);
+                    string entry = !string.IsNullOrEmpty(comment) ? $"{addr} = {{}}  {comment}" : $"{addr} = {{}}";
                     tomlLines.Insert(nextInsertIdx++, entry);
                     inserted++;
                 }
@@ -1631,6 +1634,9 @@ namespace ReXGlue_GUI
             bool triggerVsBuildAndStart = _runCodeGenTriggeredByVsFetch;
             _runCodeGenTriggeredByVsFetch = false;
 
+            if (_fixLoopRunning)
+            { AppendOutput("[Run Code Generation] The fix loop is running. Wait for it to finish or stop it first.", OutWarn); return; }
+
             if (!string.IsNullOrWhiteSpace(_currentTomlPath) && File.Exists(_currentTomlPath))
                 buttonSave_Click(sender, e);
 
@@ -1642,28 +1648,21 @@ namespace ReXGlue_GUI
             string dir  = Path.GetDirectoryName(_currentTomlPath) ?? string.Empty;
             string args = $"codegen \"{_currentTomlPath}\"";
 
-            var codeGenBtn = sender as Button;
-            if (codeGenBtn != null) codeGenBtn.IsEnabled = false;
-            tabBtnOutput.IsChecked = true;
-            tabBtnOutput.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ToggleButton.CheckedEvent));
+            buttonRunCodeGen.IsEnabled = false;
+            buttonFixLoop.IsEnabled    = false;
+            ShowOutputTab();
             AppendOutput($"[Run Code Generation]\n  Config:  {_currentTomlPath}\n  Command: rexglue {args}");
 
-            // Collect raw output lines so we can parse errors after exit
-            var outputLines = new List<string>();
-
-            Process? proc = null;
             try
             {
-                proc = RunRexglue(dir, args, extraLine => { lock (outputLines) outputLines.Add(extraLine); });
-                if (proc == null) { ShowProcessError("Code Generation"); return; }
+                var (exitCode, outputLines) = await RunCodegenCaptureAsync(dir, args);
+                if (exitCode == null) { ShowProcessError("Code Generation"); return; }
 
-                await Task.Run(() => proc.WaitForExit());
-                bool ok = proc.ExitCode == 0;
-                AppendOutput($"[Run Code Generation] Done. ExitCode: {proc.ExitCode}", ok ? OutOk : OutErr);
+                bool ok = exitCode == 0;
+                AppendOutput($"[Run Code Generation] Done. ExitCode: {exitCode}", ok ? OutOk : OutErr);
 
-                if (!ok)
-                    TryInjectUnresolvedCalls(outputLines);
-                else if (triggerVsBuildAndStart)
+                TryInjectUnresolvedCalls(outputLines, exitCode.Value);
+                if (ok && triggerVsBuildAndStart)
                     _ = Task.Run(() => TriggerVsBuildAndStartDebug());
             }
             catch (Exception ex)
@@ -1673,43 +1672,174 @@ namespace ReXGlue_GUI
             }
             finally
             {
-                if (codeGenBtn != null) codeGenBtn.IsEnabled = true;
+                buttonRunCodeGen.IsEnabled = true;
+                buttonFixLoop.IsEnabled    = true;
             }
         }
 
-        // Parse UnresolvedCall addresses from output, inject into TOML [functions], save, switch tab.
-        private void TryInjectUnresolvedCalls(List<string> lines)
+        private void ShowOutputTab()
         {
-            // Matches both:
-            //   "  0x82171220 from 0x82171F54: ..."          (UnresolvedCall)
-            //   "  Unresolved conditional branch to 0x822F7918 from 0x822F7928"
-            var addrRegex = new Regex(@"(?:to\s+)?(0x[0-9a-fA-F]+)\s+from\s+0x[0-9a-fA-F]+", RegexOptions.IgnoreCase);
-            var seen      = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var newAddrs  = new List<string>();
+            tabBtnOutput.IsChecked = true;
+            tabBtnOutput.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ToggleButton.CheckedEvent));
+        }
 
-            lock (lines)
+        // Runs `rexglue codegen` and collects its output lines (they also go to the Output tab).
+        // The exit code is null when rexglue could not be started.
+        private async Task<(int? exitCode, List<string> lines)> RunCodegenCaptureAsync(string dir, string args)
+        {
+            var lines = new List<string>();
+            using Process? proc = RunRexglue(dir, args, line => { lock (lines) lines.Add(line); });
+            if (proc == null) return (null, lines);
+
+            await Task.Run(() => proc.WaitForExit());   // also waits for the redirected output to drain
+            lock (lines) return (proc.ExitCode, new List<string>(lines));
+        }
+
+        // ── FIX LOOP ──────────────────────────────────────────────────────
+        // Runs codegen without --force, adds the function starts it reports missing to
+        // [entrypoint.functions], saves, and runs again until codegen is clean or only errors
+        // it can't fix are left. CodegenFixLoop (ReXGlue/CodegenErrorReport.cs) decides and explains.
+
+        private const string FixLoopButtonText = "Fix Loop: Codegen Until Clean";
+        private bool _fixLoopRunning;
+        private bool _fixLoopStopRequested;
+
+        private async void buttonFixLoop_Click(object sender, RoutedEventArgs e)
+        {
+            if (_fixLoopRunning)
             {
-                foreach (string line in lines)
+                _fixLoopStopRequested = true;
+                buttonFixLoop.Content   = "Stopping after this run...";
+                buttonFixLoop.IsEnabled = false;
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(_currentTomlPath) && File.Exists(_currentTomlPath))
+                buttonSave_Click(sender, e);
+
+            if (FindRexglueExe() == null)
+            { ShowProcessError("Fix Loop"); return; }
+            if (string.IsNullOrWhiteSpace(_currentTomlPath) || !File.Exists(_currentTomlPath))
+            { MessageBox.Show("No TOML config file loaded. Load a file in the Code Gen tab first.", "No Config", MessageBoxButton.OK, MessageBoxImage.Warning); return; }
+
+            string dir  = Path.GetDirectoryName(_currentTomlPath) ?? string.Empty;
+            string args = $"codegen \"{_currentTomlPath}\"";
+            var loop    = new CodegenFixLoop();
+
+            _fixLoopRunning       = true;
+            _fixLoopStopRequested = false;
+            buttonFixLoop.Content      = "■ Stop Fix Loop";
+            buttonRunCodeGen.IsEnabled = false;
+            ShowOutputTab();
+            AppendOutput($"[Fix Loop]\n  Config:  {_currentTomlPath}\n  Runs codegen without --force, adds the function starts it reports missing to [entrypoint.functions], " +
+                         $"and runs again until codegen is clean (at most {loop.MaxRounds} runs).", OutInfo);
+
+            try
+            {
+                while (true)
                 {
-                    var m = addrRegex.Match(line);
-                    if (m.Success && seen.Add(m.Groups[1].Value.ToLowerInvariant()))
-                        newAddrs.Add(m.Groups[1].Value);
+                    AppendOutput($"[Fix Loop] Run {loop.Round + 1}: rexglue {args}", OutInfo);
+                    var (exitCode, lines) = await RunCodegenCaptureAsync(dir, args);
+                    if (exitCode == null) { ShowProcessError("Fix Loop"); break; }
+                    AppendOutput($"[Fix Loop] Run {loop.Round + 1} done. ExitCode: {exitCode}", exitCode == 0 ? OutOk : OutWarn);
+
+                    var tomlLines = NormalizedLines(GetEditorText());
+                    FixLoopStep step = loop.Next(exitCode.Value, CodegenErrorReport.Parse(lines), FunctionKeysIn(tomlLines));
+                    foreach (FixLoopMessage msg in step.Messages)
+                        AppendOutput("[Fix Loop] " + msg.Text, FixLoopColor(msg.Level));
+
+                    if (step.ToAdd.Count > 0)
+                    {
+                        AddMissingFunctions(tomlLines, step.ToAdd);
+                        SetEditorText(string.Join("\n", tomlLines));
+                        buttonSave_Click(this, new RoutedEventArgs());
+                    }
+
+                    if (step.Stop) break;
+                    if (_fixLoopStopRequested)
+                    {
+                        AppendOutput($"[Fix Loop] Stopped after run {loop.Round}. The {loop.TotalAdded} function start(s) added so far are saved. Click Fix Loop to continue.", OutWarn);
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendOutput($"[Fix Loop Error] {ex.Message}", OutErr);
+            }
+            finally
+            {
+                _fixLoopRunning       = false;
+                _fixLoopStopRequested = false;
+                buttonFixLoop.Content      = FixLoopButtonText;
+                buttonFixLoop.IsEnabled    = true;
+                buttonRunCodeGen.IsEnabled = true;
+            }
+        }
+
+        // Adds the missing functions with a "# fix loop: ..." comment that says where each came from.
+        private static int AddMissingFunctions(List<string> tomlLines, IReadOnlyCollection<MissingFunction> missing)
+        {
+            var comments = missing.ToDictionary(m => m.Hex, m => m.Comment, StringComparer.OrdinalIgnoreCase);
+            var (inserted, _) = InjectAddressesIntoFunctions(tomlLines, missing.Select(m => m.Hex),
+                addr => comments.TryGetValue(addr, out string? c) ? c : null);
+            return inserted;
+        }
+
+        // The addresses already in [entrypoint.functions].
+        private static HashSet<uint> FunctionKeysIn(List<string> tomlLines)
+        {
+            var (start, end) = FindFunctionSection(tomlLines);
+            if (start < 0) return new HashSet<uint>();
+            return CodegenErrorReport.ParseAddressKeys(tomlLines.Skip(start + 1).Take(end - start - 1));
+        }
+
+        private static SolidColorBrush FixLoopColor(FixLoopLevel level) => level switch
+        {
+            FixLoopLevel.Success => OutOk,
+            FixLoopLevel.Warning => OutWarn,
+            FixLoopLevel.Error   => OutErr,
+            _                    => OutInfo,
+        };
+
+        // After a single codegen run. When it failed, add the targets it found in no function to
+        // [entrypoint.functions] and save. Millicode, config and "no CallEdge" errors are not function
+        // starts, so they are only counted. When it exited 0 the generated files match the manifest, so
+        // nothing is changed; unresolved branches the code writer logged are reported instead.
+        private void TryInjectUnresolvedCalls(List<string> lines, int exitCode)
+        {
+            var report    = CodegenErrorReport.Parse(lines);
+            int unfixable = report.ManualFixes.Count + report.MillicodeErrors.Count + report.ConfigErrors.Count;
+
+            if (exitCode == 0)
+            {
+                int fatal = report.MissingFunctions.Count + report.ManualFixes.Count;
+                if (fatal > 0)
+                    AppendOutput($"[Code Gen] Codegen finished, but {fatal} branch(es) have no target function, so the generated code calls REXCPU_FATAL there. " +
+                                 "Click Fix Loop to add them and run again.", OutWarn);
+                return;
+            }
+
+            if (report.MissingFunctions.Count > 0)
+            {
+                var tomlLines = NormalizedLines(GetEditorText());
+                int before    = report.MissingFunctions.Count;
+                int ins       = AddMissingFunctions(tomlLines, report.MissingFunctions);
+                if (ins == 0)
+                    AppendOutput($"[Code Gen] The {before} missing function(s) are already in [entrypoint.functions]. Click Fix Loop to see why they still fail.", OutWarn);
+                else
+                {
+                    SetEditorText(string.Join("\n", tomlLines));
+                    buttonSave_Click(this, new RoutedEventArgs());
+                    string msg = $"[Code Gen] Added {ins} missing function start(s) to [entrypoint.functions]. Run codegen again, or click Fix Loop to repeat until it is clean.";
+                    if (before > ins) msg += $" ({before - ins} already present.)";
+                    AppendOutput(msg, OutOk);
                 }
             }
 
-            if (newAddrs.Count == 0) return;
-
-            var tomlLines     = NormalizedLines(GetEditorText());
-            var (ins, skipped) = InjectAddressesIntoFunctions(tomlLines, newAddrs);
-
-            if (ins == 0)
-            { AppendOutput($"[Code Gen] {newAddrs.Count} unresolved address(es) already present in [functions].", OutWarn); return; }
-
-            SetEditorText(string.Join("\n", tomlLines));
-            buttonSave_Click(this, new RoutedEventArgs());
-            string msg = $"[Code Gen] Injected {ins} unresolved address(es) into [functions].";
-            if (skipped > 0) msg += $" ({skipped} already present.)";
-            AppendOutput(msg, OutOk);
+            if (unfixable > 0)
+                AppendOutput($"[Code Gen] {unfixable} error(s) can't be fixed by adding a function start (millicode, config or no call edge). " +
+                             "Click Fix Loop to see what each one needs.", OutWarn);
         }
 
         // ── TEMPLATE CHIPS ────────────────────────────────────────────────
