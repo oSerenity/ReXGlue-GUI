@@ -535,8 +535,9 @@ namespace ReXGlue_GUI
             string rexsdkValue = Path.Combine(sdkRoot, "out", "install", "win-amd64");
             string releasePath = Path.Combine(sdkRoot, "out", "win-amd64", "Release");
 
-            if (!Directory.Exists(rexsdkValue))
             if (!TrySetEnvWithConfirmation(REXSDK_ENV,  rexsdkValue)) return;
+            if (!Directory.Exists(rexsdkValue))
+                AppendOutput($"[SDK Setup] Note: {rexsdkValue} does not exist yet. Build and install rexglue-sdk so REXSDK points at real files.");
             if (!TrySetEnvWithConfirmation(BASESDK_ENV, baseFolder))  return;
             if (!TryAddReleaseToUserPath(releasePath))
             { MessageBox.Show("Failed to update user Path.", "Error", MessageBoxButton.OK, MessageBoxImage.Error); return; }
